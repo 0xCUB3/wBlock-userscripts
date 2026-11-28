@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.87
+// @version      0.1.88
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -2056,7 +2056,7 @@
 
         // The decision is resumeRestoreStep; this feeds it the element.
         function sendResume(op) {
-            var ready = video.readyState >= 1 && isFinite(video.duration) && video.duration > 0;
+            var ready = !video._wblockQualitySwitchPending && video.readyState >= 1 && isFinite(video.duration) && video.duration > 0;
             var event = {
                 op: op, waitFor: !!(previousIdentity && previousIdentity !== videoId),
                 current: activeVideo === video && youtubeVideoIdentity(player) === videoId, ready: ready,
@@ -2108,6 +2108,7 @@
 
         video._wblockPlaybackState = { identity: videoId, paused: video.paused };
         video._wblockConfirmedVideoId = videoId;
+        video._wblockResumeRetry = onMetadata;
         video.addEventListener('loadedmetadata', onMetadata);
         video.addEventListener('durationchange', onMetadata);
         video.addEventListener('timeupdate', onTimeUpdate);
@@ -2128,6 +2129,7 @@
             video.removeEventListener('pause', onPause);
             video.removeEventListener('ended', onEnded);
             window.removeEventListener('pagehide', onPageHide);
+            if (video._wblockResumeRetry === onMetadata) video._wblockResumeRetry = null;
             delete video._wblockPlaybackState;
         });
     }
@@ -2366,9 +2368,18 @@
     function activateVideo(player, video) {
         releaseActiveVideo(video);
         activeVideo = video;
-        if (featureEnabled('resumePosition')) setupPlaybackPosition(player, video);
+        var previousVideoIdentity = playbackCarry && playbackCarry.identity;
         registerCleanup(cancelQualityRequest);
         registerCleanup(cancelMobileQualityRestore);
+        if (IS_IOS) {
+            // Pin a saved quality at metadata before playback starts so SABR
+            // does not play ~1 s and reset to 0:00, and register before resume
+            // so a saved seek runs after any quality reload settles.
+            storageRemove('yt-player-quality');
+            applyPreferredQuality(previousVideoIdentity);
+            setupMobileFullscreenQuality(video);
+        }
+        if (featureEnabled('resumePosition')) setupPlaybackPosition(player, video);
         guardNativeControls(video);
         pinNativeControls(video);
         setupNativeTouchControls(video);
@@ -2404,12 +2415,6 @@
         if (featureEnabled('chapters')) setupChapters(player, video);
         if (featureEnabled('captions')) setupNativeSubtitles(player, video);
         if (featureEnabled('sponsorBlock')) setupSponsorBlock(player, video);
-        if (IS_IOS) {
-            // Let SABR start adaptively; restore our preference only after progress.
-            storageRemove('yt-player-quality');
-            applyPreferredQuality();
-            setupMobileFullscreenQuality(video);
-        }
     }
 
     var mediaSessionOwner = null;
@@ -5005,6 +5010,17 @@
         for (var j = 0; j < request.callbacks.length; j++) request.callbacks[j](worked);
     }
 
+    function resolveQualityTarget(target) {
+        if (target === 'auto') return target;
+        var levels = qualityMenuLevels();
+        if (levels.indexOf(target) !== -1) return target;
+        var targetIdx = QUALITY_ORDER.indexOf(target);
+        for (var i = targetIdx + 1; i < QUALITY_ORDER.length; i++) {
+            if (levels.indexOf(QUALITY_ORDER[i]) !== -1) return QUALITY_ORDER[i];
+        }
+        return target;
+    }
+
     function setQuality(target, callback) {
         cancelMobileQualityRestore();
         var player = findPlayer();
@@ -5022,17 +5038,8 @@
         }
 
         if (target !== 'auto') {
-            var levels = qualityMenuLevels();
-            if (levels.indexOf(target) === -1) {
-                var targetIdx = QUALITY_ORDER.indexOf(target);
-                for (var i = targetIdx + 1; i < QUALITY_ORDER.length; i++) {
-                    if (levels.indexOf(QUALITY_ORDER[i]) !== -1) {
-                        target = QUALITY_ORDER[i];
-                        break;
-                    }
-                }
-            }
-            log('setQuality:', target, 'available:', levels);
+            target = resolveQualityTarget(target);
+            log('setQuality:', target, 'available:', qualityMenuLevels());
         }
 
         var request = {
@@ -5105,11 +5112,13 @@
     }
 
     // The restore decision: a pure reducer, proven and held to
-    // tests/rules/quality-watch.rule.mjs. A saved quality is restored only
-    // after real progress; once restored, a stall of stallLimit while playing,
-    // visible, not seeking and not in an ad falls back to Auto once, and
-    // healthyLimit of good playback ends the watch. Times are milliseconds.
-    // Keep it self-contained; the test evaluates its source on its own.
+    // tests/rules/quality-watch.rule.mjs. A saved quality is restored either at
+    // metadata before playback advances (preventing an initial ~1 s restart) or
+    // after real progress while playing; once restored, a stall of stallLimit
+    // while playing, visible, not seeking and not in an ad falls back to Auto
+    // once, and healthyLimit of good playback ends the watch. Times are
+    // milliseconds. Keep it self-contained; the test evaluates its source on
+    // its own.
     // @gdp-begin qualityWatchStep
     function qualityWatchStep(config, state, event) {
         var op = event.op, t = event.t, pos = event.pos;
@@ -5117,8 +5126,11 @@
         var stalledNext = pos === state.prevPos ? state.stalled + elapsed : 0;
         var idle = event.paused || event.seeking || event.hidden || event.ad;
         var ticking = op === 'tick' && state.phase === 'monitoring';
-        var starts = op === 'sample' && state.phase === 'waiting' && !event.paused && !event.seeking && !event.ended &&
-            event.ready && !event.ad && state.lastPos < pos && pos <= state.lastPos + config.maxAdvance;
+        var earlyStart = op === 'metadata' && state.phase === 'waiting' && !event.seeking && !event.ended &&
+            event.ready && !event.ad && (pos <= config.earlyMaxPos || event.paused);
+        var progressStart = op === 'sample' && state.phase === 'waiting' && !event.paused && !event.seeking &&
+            !event.ended && event.ready && !event.ad && state.lastPos < pos && pos <= state.lastPos + config.maxAdvance;
+        var starts = earlyStart || progressStart;
         var monitors = op === 'restored' && state.phase === 'restoring';
         var falls = ticking && !event.ended && !idle && stalledNext >= config.stallLimit;
         var healthy = ticking && !event.ended && !idle && stalledNext < config.stallLimit &&
@@ -5136,24 +5148,34 @@
             observed: monitors ? 0 : ticking && !idle ? state.observed + elapsed : state.observed,
             fallbacks: falls ? state.fallbacks + 1 : state.fallbacks,
             start: starts,
+            early: earlyStart,
             fallback: falls
         };
     }
     // @gdp-end
 
-    var QUALITY_WATCH = { stallLimit: 8000, healthyLimit: 20000, maxAdvance: 3000, maxElapsed: 1000 };
+    var QUALITY_WATCH = { stallLimit: 8000, healthyLimit: 20000, maxAdvance: 3000, maxElapsed: 1000, earlyMaxPos: 100 };
 
-    function restoreMobileQuality(preferred) {
+    function restoreMobileQuality(preferred, previousIdentity) {
         cancelMobileQualityRestore();
         cancelMobileFullscreenQuality();
         var video = activeVideo;
         var player = findPlayer();
         if (!video || !player || QUALITY_ORDER.indexOf(preferred) === -1) return;
+        var videoId = youtubeVideoIdentity(player);
+        var waitForNewMetadata = !!(previousIdentity && videoId && previousIdentity !== videoId);
         var state = { phase: 'waiting', lastPos: 0, prevPos: 0, prevCheck: 0, stalled: 0, observed: 0,
-            fallbacks: 0, start: false, fallback: false };
+            fallbacks: 0, start: false, early: false, fallback: false };
         var monitor = null;
+        var releaseHold = null;
+        function clearHold() {
+            if (releaseHold) releaseHold(false);
+        }
         function stop() {
+            video.removeEventListener('loadedmetadata', onMetadata);
+            video.removeEventListener('durationchange', onMetadata);
             video.removeEventListener('timeupdate', onProgress);
+            clearHold();
             if (monitor !== null) clearInterval(monitor);
             monitor = null;
             if (mobileQualityCleanup === stop) mobileQualityCleanup = null;
@@ -5163,33 +5185,93 @@
             return activeVideo === video && getPreferredQuality() === preferred;
         }
         function send(op) {
+            var ready = op === 'metadata' ? (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) : video.readyState >= 2;
             state = qualityWatchStep(QUALITY_WATCH, state, {
                 op: op, t: Date.now(), pos: Math.max(0, Math.round((video.currentTime || 0) * 1000)),
-                paused: !!video.paused, seeking: !!video.seeking, ended: !!video.ended, ready: video.readyState >= 2,
+                paused: !!video.paused, seeking: !!video.seeking, ended: !!video.ended, ready: ready,
                 ad: player.classList.contains('ad-showing'), hidden: _realHidden
             });
-            if (state.start) begin();
+            if (state.start) begin(state.early);
             // Recover this video without forgetting the user's choice for the
             // next one or repeatedly forcing a stalled stream.
             if (state.fallback) setQuality('auto');
             if (state.phase === 'done') stop();
         }
-        function begin() {
+        function startMonitor() {
+            storageRemove('yt-player-quality');
+            mobileQualityCleanup = stop;
+            send('restored');
+            monitor = setInterval(function () { send(current() ? 'tick' : 'cancel'); }, 500);
+        }
+        function holdResumeForQualityReload() {
+            var sawEmptied = false;
+            var noEmptyTimer = null;
+            var safetyTimer = null;
+            video._wblockQualitySwitchPending = true;
+            function finish(notifyResume) {
+                if (!releaseHold) return;
+                releaseHold = null;
+                if (noEmptyTimer !== null) clearTimeout(noEmptyTimer);
+                if (safetyTimer !== null) clearTimeout(safetyTimer);
+                video.removeEventListener('emptied', onEmptied);
+                video.removeEventListener('loadedmetadata', onReloadMetadata);
+                video.removeEventListener('canplay', onReady);
+                video.removeEventListener('playing', onReady);
+                video._wblockQualitySwitchPending = false;
+                if (notifyResume && activeVideo === video && typeof video._wblockResumeRetry === 'function') {
+                    video._wblockResumeRetry();
+                }
+            }
+            function onEmptied() {
+                sawEmptied = true;
+                if (noEmptyTimer !== null) { clearTimeout(noEmptyTimer); noEmptyTimer = null; }
+            }
+            function onReloadMetadata() { if (sawEmptied) finish(true); }
+            function onReady() { finish(true); }
+            releaseHold = finish;
+            video.addEventListener('emptied', onEmptied);
+            video.addEventListener('loadedmetadata', onReloadMetadata);
+            video.addEventListener('canplay', onReady);
+            video.addEventListener('playing', onReady);
+            noEmptyTimer = setTimeout(function () { if (!sawEmptied) finish(true); }, 250);
+            safetyTimer = setTimeout(function () { finish(true); }, 1500);
+        }
+        function begin(early) {
+            video.removeEventListener('loadedmetadata', onMetadata);
+            video.removeEventListener('durationchange', onMetadata);
             video.removeEventListener('timeupdate', onProgress);
-            // Use the same bounded request as a manual choice, never pin a
-            // rendition before the stream has begun producing frames.
+            if (early && typeof player.setPlaybackQualityRange === 'function') {
+                var target = resolveQualityTarget(preferred);
+                holdResumeForQualityReload();
+                var worked = false;
+                try {
+                    player.setPlaybackQualityRange(target, target);
+                    worked = true;
+                } catch (e) {
+                    log('early quality pin failed', e);
+                }
+                if (worked && current()) {
+                    startMonitor();
+                    return;
+                }
+                clearHold();
+                if (!current()) { send('cancel'); return; }
+            }
+            // Fallback when metadata was missed before playback began or the
+            // player lacks setPlaybackQualityRange.
             setQuality(preferred, function (worked) {
                 if (!worked || !current()) { send('cancel'); return; }
-                storageRemove('yt-player-quality');
-                mobileQualityCleanup = stop;
-                send('restored');
-                monitor = setInterval(function () { send(current() ? 'tick' : 'cancel'); }, 500);
+                startMonitor();
             });
         }
+        function onMetadata() { send(current() ? 'metadata' : 'cancel'); }
         function onProgress() { send(current() ? 'sample' : 'cancel'); }
         mobileQualityCleanup = stop;
         send('baseline');
+        video.addEventListener('loadedmetadata', onMetadata);
+        video.addEventListener('durationchange', onMetadata);
         video.addEventListener('timeupdate', onProgress);
+        if (!waitForNewMetadata && video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) onMetadata();
     }
 
     var mobileFullscreenQualityCleanup = null;
@@ -5248,7 +5330,7 @@
             if (!player) return;
             var state = {
                 phase: 'restoring', lastPos: 0, prevPos: 0, prevCheck: 0, stalled: 0, observed: 0,
-                fallbacks: 0, start: false, fallback: false
+                fallbacks: 0, start: false, early: false, fallback: false
             };
             function send(op) {
                 state = qualityWatchStep(QUALITY_WATCH, state, {
@@ -5307,11 +5389,11 @@
         registerCleanup(stopAll);
     }
 
-    function applyPreferredQuality() {
+    function applyPreferredQuality(previousIdentity) {
         var preferred = getPreferredQuality();
         if (IS_IOS) {
             if (preferred === 'auto') cancelMobileQualityRestore();
-            else restoreMobileQuality(preferred);
+            else restoreMobileQuality(preferred, previousIdentity);
             return;
         }
         if (preferred === 'auto') return;

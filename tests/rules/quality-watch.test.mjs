@@ -11,14 +11,14 @@ proveAndHold({
   title: 'quality watch', rule: watch, laws, stepLaws, naive,
   slug: 'tube-cleaner', fn: 'qualityWatchStep',
   init: () => ({ phase: 'waiting', lastPos: 0, prevPos: 0, prevCheck: 0, stalled: 0, observed: 0, fallbacks: 0,
-    start: false, fallback: false }),
-  params: rand => { t = 0; pos = 0; return { stallLimit: 1 + rand(8), healthyLimit: 1 + rand(14), maxAdvance: rand(4), maxElapsed: 1 + rand(3) }; },
+    start: false, early: false, fallback: false }),
+  params: rand => { t = 0; pos = 0; return { stallLimit: 1 + rand(8), healthyLimit: 1 + rand(14), maxAdvance: rand(4), maxElapsed: 1 + rand(3), earlyMaxPos: rand(3) }; },
   draw: rand => {
     t += rand(4);
     if (rand(3) === 0) pos += rand(4);
     const flag = () => rand(6) === 0;
-    // Mostly samples and ticks, the ops a real watch sees most.
-    const op = rand(4) === 0 ? OPS[rand(OPS.length)] : rand(2) ? 'tick' : 'sample';
+    // Mostly samples, ticks and metadata, the ops a real watch sees most.
+    const op = rand(4) === 0 ? OPS[rand(OPS.length)] : rand(3) === 0 ? 'metadata' : rand(2) ? 'tick' : 'sample';
     return { op, t, pos, paused: flag(), seeking: flag(), ended: rand(20) === 0, ready: rand(8) > 0, ad: flag(), hidden: flag() };
   },
   mutate: step => (params, state, input) => step({ ...params, stallLimit: params.stallLimit + 1 }, state, input),

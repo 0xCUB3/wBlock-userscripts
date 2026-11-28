@@ -198,6 +198,68 @@ try {
   assert.equal(await secondGM.gmPage.evaluate(() => window.__uiSelectedQuality), 'hd720');
   await secondGM.gmContext.close();
   console.log('PASS: saved quality persists across fresh contexts via GM storage');
+
+  // Early metadata restore: pin quality synchronously at loadedmetadata (ct = 0)
+  // before playback begins, holding resume position across the SABR reload and
+  // still falling back to Auto if playback stalls once started.
+  await choose('1080p');
+  const earlyState = await page.evaluate(() => {
+    const player = document.getElementById('movie_player');
+    const video = player.querySelector('video');
+    localStorage.setItem('wblock.tubeCleaner.position.EARLYVID123', JSON.stringify({ time: 42, updatedAt: Date.now() }));
+    let curTime = 0;
+    let readyState = 0;
+    let paused = true;
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => curTime,
+      set: v => { curTime = v; }
+    });
+    Object.defineProperty(video, 'duration', { configurable: true, get: () => 200 });
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => readyState });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+
+    player.getVideoData = () => ({ video_id: 'EARLYVID123' });
+    player.setPlaybackQuality('medium');
+    window.__qualityRangeCalls = [];
+    window.__settingsClicks = 0;
+    document.dispatchEvent(new Event('yt-navigate-finish'));
+
+    // Simulate real YouTube SABR: pinning quality empties the element and reloads metadata at ct=0.
+    const origRange = player.setPlaybackQualityRange;
+    player.setPlaybackQualityRange = function (lo, hi) {
+      origRange.call(this, lo, hi);
+      if (lo === hi && lo !== 'auto') {
+        readyState = 0;
+        curTime = 0;
+        video.dispatchEvent(new Event('emptied'));
+        readyState = 1;
+        video.dispatchEvent(new Event('loadedmetadata'));
+      }
+    };
+
+    readyState = 1;
+    video.dispatchEvent(new Event('durationchange'));
+    video.dispatchEvent(new Event('loadedmetadata'));
+    const afterMeta = {
+      ranges: window.__qualityRangeCalls.slice(),
+      clicks: window.__settingsClicks,
+      current: window.__wblockTubeDebug.getCurrentQuality(),
+      resumedAt: curTime
+    };
+    // Now start playing without advancing to verify stall fallback still works.
+    paused = false;
+    readyState = 4;
+    return afterMeta;
+  });
+  assert.deepEqual(earlyState.ranges, [['hd1080', 'hd1080']], 'loadedmetadata at ct=0 pins quality synchronously');
+  assert.equal(earlyState.clicks, 0, 'early restore does not incur the 400ms settings menu click sequence');
+  assert.equal(earlyState.current, 'hd1080');
+  assert.equal(earlyState.resumedAt, 42, 'resume position survives the early quality reload without being wiped to 0');
+  await page.clock.runFor(9000);
+  assert.equal((await snapshot()).current, 'auto', 'stalled early-restored stream still falls back to Auto');
+  assert.equal((await snapshot()).preference, 'hd1080', 'fallback keeps saved preference');
+  console.log('PASS: early loadedmetadata restore avoids initial repeat, preserves resume position, and keeps stall fallback');
 } finally {
   await browser.close();
 }
