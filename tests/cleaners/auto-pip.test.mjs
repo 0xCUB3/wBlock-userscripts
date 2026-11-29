@@ -7,14 +7,17 @@ const browser = await webkit.launch();
 try {
   for (const device of [null, devices['iPhone 13']]) {
     // On iPhone, background resume keeps playback going instead of hide-time
-    // PiP (tests/cleaners/background-resume.test.mjs covers its fallback).
+    // PiP when Background Playback is on (tests/cleaners/background-resume.test.mjs
+    // covers its fallback); turning Background Playback off lets hide-time PiP
+    // follow the Picture in Picture toggle directly.
     for (const config of [
       { name: 'app disabled', app: false, expected: false },
       { name: 'site disabled', app: true, site: '0', expected: false },
       { name: 'app overrides site', app: false, site: '1', expected: false },
       { name: 'enabled', app: true, expected: !device },
       { name: 'default', expected: !device },
-      { name: 'background playback disabled', background: false, expected: !device },
+      { name: 'background playback disabled', background: false, expected: true },
+      { name: 'both disabled', app: false, background: false, expected: false },
     ]) {
       const context = await browser.newContext(device || {});
       await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body:

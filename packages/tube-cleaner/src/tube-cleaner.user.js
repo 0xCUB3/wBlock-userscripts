@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.88
+// @version      0.1.89
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -134,13 +134,15 @@
     }
 
     // iOS pauses a playing video when the page hides unless the video is in
-    // PiP. Background resume (setupBackgroundResume) plays it again instead;
-    // only once WebKit refuses that play() does hide-time PiP take over as
-    // background playback. Elsewhere it is plain automatic PiP.
+    // PiP. With Background Playback on, setupBackgroundResume plays it again
+    // instead, and hide-time PiP only takes over once WebKit refuses that
+    // play(). With Background Playback off on iOS (or on macOS), hide-time
+    // PiP follows the Picture in Picture toggle directly.
     var backgroundResumeRefused = false;
     function autoPiPAllowed() { return autoPiPEnabled && featureEnabled('pictureInPicture'); }
     function hidePiPAllowed() {
-        return IS_IOS ? featureEnabled('backgroundPlayback') && backgroundResumeRefused : autoPiPAllowed();
+        if (!IS_IOS) return autoPiPAllowed();
+        return featureEnabled('backgroundPlayback') ? backgroundResumeRefused : autoPiPAllowed();
     }
 
     // When to enter or leave PiP: a pure reducer shared with Player Cleaner,
@@ -4191,16 +4193,98 @@
         }).then(captionTracksFromResponse).catch(function () { return []; });
     }
 
+    function parseVttTimeMs(stamp) {
+        var parts = String(stamp || '').split(':');
+        if (parts.length < 2 || parts.length > 3) return NaN;
+        var hours = parts.length === 3 ? parseInt(parts[0], 10) : 0;
+        var mins = parseInt(parts[parts.length - 2], 10);
+        var secs = parseFloat(parts[parts.length - 1]);
+        if (!isFinite(hours) || !isFinite(mins) || !isFinite(secs)) return NaN;
+        return Math.round(((hours * 60 + mins) * 60 + secs) * 1000);
+    }
+
+    function formatVttTimeMs(ms) {
+        var clamped = Math.max(0, Math.round(ms));
+        var hours = Math.floor(clamped / 3600000);
+        var mins = Math.floor((clamped % 3600000) / 60000);
+        var secs = Math.floor((clamped % 60000) / 1000);
+        var millis = clamped % 1000;
+        var pad2 = function (n) { return n < 10 ? '0' + n : String(n); };
+        var pad3 = function (n) { return n < 10 ? '00' + n : n < 100 ? '0' + n : String(n); };
+        return pad2(hours) + ':' + pad2(mins) + ':' + pad2(secs) + '.' + pad3(millis);
+    }
+
     // YouTube's auto-generated tracks tag every cue with "align:start
     // position:0%", which its own renderer ignores but Safari honours, so the
     // text hugs the bottom-left corner. Drop the cue settings so the native
     // renderer centres each cue like the manual tracks.
-    // Auto-generated captions time each word with inline tags. Fullscreen
-    // dims words still ahead but never brightens them, so drop the word
-    // timing and show each cue whole (wBlock-userscripts#10).
+    // Auto-generated captions also time each word with inline tags
+    // (<HH:MM:SS.mmm><c> word</c>). Safari's fullscreen player dims words
+    // behind inline timestamps and never brightens them (wBlock-userscripts#10),
+    // so expand timed cues into sequential plain-text cues instead: each word
+    // still appears on cue while staying bright in fullscreen.
     function normalizeCaptionVtt(text) {
-        return text.replace(/^(\d{1,2}:\d{2}:\d{2}\.\d{3}\s+-->\s+\d{1,2}:\d{2}:\d{2}\.\d{3})[ \t][^\r\n]*/gm, '$1')
-            .replace(/<\d{1,2}:\d{2}:\d{2}\.\d{3}>|<\/?c(?:\.[\w.-]*)?>/g, '');
+        var timingRe = /^((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})\s+-->\s+((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})(?:[ \t][^\r\n]*)?$/;
+        var inlineTsRe = /<((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})>/g;
+        var cueClassRe = /<\/?c(?:\.[\w.-]*)?>/g;
+        var blocks = String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
+        var out = [];
+
+        for (var b = 0; b < blocks.length; b++) {
+            var block = blocks[b];
+            if (!block) continue;
+            var lines = block.split('\n');
+            var timingIdx = -1;
+            if (lines.length && timingRe.test(lines[0])) timingIdx = 0;
+            else if (lines.length > 1 && !/^(?:WEBVTT|NOTE|STYLE|REGION)\b/.test(lines[0]) && timingRe.test(lines[1])) timingIdx = 1;
+            if (timingIdx === -1) {
+                out.push(block);
+                continue;
+            }
+            var m = timingRe.exec(lines[timingIdx]);
+            var startMs = parseVttTimeMs(m[1]);
+            var endMs = parseVttTimeMs(m[2]);
+            var payload = lines.slice(timingIdx + 1).join('\n');
+            inlineTsRe.lastIndex = 0;
+            if (!inlineTsRe.test(payload) || !isFinite(startMs) || !isFinite(endMs) || endMs <= startMs) {
+                var cleanPayload = payload.replace(inlineTsRe, '').replace(cueClassRe, '');
+                var prefix = timingIdx === 1 ? lines[0] + '\n' : '';
+                out.push(prefix + m[1] + ' --> ' + m[2] + (cleanPayload ? '\n' + cleanPayload : ''));
+                continue;
+            }
+            inlineTsRe.lastIndex = 0;
+            var steps = [];
+            var acc = '';
+            var curAt = startMs;
+            var lastIdx = 0;
+            var tag;
+            function commitChunk(atMs, chunk) {
+                acc += chunk.replace(cueClassRe, '');
+                var t = Math.max(startMs, Math.min(endMs, atMs));
+                if (steps.length && t <= steps[steps.length - 1].at) {
+                    steps[steps.length - 1].text = acc;
+                } else {
+                    steps.push({ at: t, text: acc });
+                }
+            }
+            while ((tag = inlineTsRe.exec(payload)) !== null) {
+                commitChunk(curAt, payload.slice(lastIdx, tag.index));
+                var nextAt = parseVttTimeMs(tag[1]);
+                if (isFinite(nextAt)) curAt = nextAt;
+                lastIdx = inlineTsRe.lastIndex;
+            }
+            commitChunk(curAt, payload.slice(lastIdx));
+
+            for (var s = 0; s < steps.length; s++) {
+                var sliceStart = steps[s].at;
+                var sliceEnd = s + 1 < steps.length ? steps[s + 1].at : endMs;
+                if (sliceEnd <= sliceStart) continue;
+                var sliceText = steps[s].text.replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
+                if (!sliceText.trim()) continue;
+                out.push(formatVttTimeMs(sliceStart) + ' --> ' + formatVttTimeMs(sliceEnd) + '\n' + sliceText);
+            }
+        }
+        return out.join('\n\n') + '\n';
     }
 
     function youtubeTranslationCode(language) {
