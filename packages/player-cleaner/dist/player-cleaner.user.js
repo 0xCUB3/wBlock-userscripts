@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Player Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.63
+// @version      0.1.64
 // @description  Gives custom web players native controls, auto PiP, background playback, restored subtitle and chapter tracks, Now Playing metadata, and remembered playback preferences.
 // @description:de  Bietet Web-Playern native Steuerelemente, Auto-PiP, Hintergrundwiedergabe, wiederhergestellte Untertitel und Kapitel, Now-Playing-Metadaten und gespeicherte Wiedergabeeinstellungen.
 // @description:es  Añade a los reproductores web controles nativos, PiP automático, reproducción en segundo plano, subtítulos y capítulos restaurados, metadatos Now Playing y preferencias recordadas.
@@ -1368,13 +1368,29 @@
         return el.tagName === 'INPUT' && /^(|text|search|email|url|password|tel)$/i.test(el.getAttribute('type') || '');
     }
 
+    // Empty, in-flow, transparent aspect-ratio spacers (JWPlayer's `.jw-aspect`,
+    // Flowplayer's `.fp-ratio`, or padding-top shims) prop open the player's
+    // height while the video itself is `position: absolute; inset: 0`. Hiding
+    // them collapses the player and video to 0px tall (IMDb inline trailer).
+    function isLayoutSpacer(el) {
+        if (el.children && el.children.length > 0) { return false; }
+        if ((el.textContent || '').trim()) { return false; }
+        var cs = attempt(function () { return getComputedStyle(el); });
+        if (!cs || cs.position !== 'static') { return false; }
+        if (cs.backgroundImage && cs.backgroundImage !== 'none') { return false; }
+        if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') { return false; }
+        var pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        return pad >= 40 || !!(el.classList && (el.classList.contains('jw-aspect') || el.classList.contains('fp-ratio')));
+    }
+
     // Elements that must never be hidden as chrome, together with their
-    // subtree: other media, embeds, text fields (Discord's composer), and
-    // ad, error and paywall UI. A header or nav protects page chrome, but
-    // not when it is the region holding the whole player (videojs.org).
+    // subtree: other media, embeds, text fields (Discord's composer), layout
+    // spacers, and ad, error and paywall UI. A header or nav protects page
+    // chrome, but not when it is the region holding the whole player (videojs.org).
     function isProtected(el, video) {
         var tag = el.tagName;
         if (/^(VIDEO|AUDIO|IFRAME|SOURCE|TRACK|STYLE|LINK|SCRIPT|SLOT|META|TEMPLATE)$/.test(tag)) { return true; }
+        if (isLayoutSpacer(el)) { return true; }
         var region = closest(el, 'header,nav,[role="banner"],[role="navigation"]');
         if (region && !contains(region, video)) { return true; }
         if (isTextEditing(el) || closest(el, PROTECTED_SELECTOR) || el.querySelector('video,iframe')) { return true; }
