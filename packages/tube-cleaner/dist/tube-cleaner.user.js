@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.89
+// @version      0.1.90
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -690,6 +690,22 @@
         'ytm-pivot-bar-item-renderer:has(.pivot-shorts)', 'yt-tab-shape[tab-title="Shorts"]'
     ].join(',') + ' { display: none !important; }';
 
+    // Opt-in: hide YouTube's Ambient Mode / cinematic lighting glow on desktop
+    // and mobile watch pages without removing the nodes (mobile CSS relies on
+    // sibling selectors such as `.player-cinematics ~ #player.player-size`).
+    var HIDE_AMBIENT_MODE_CSS = [
+        '#cinematics',
+        '#cinematics-container',
+        '#cinematics-full-bleed-container',
+        '#player-cinematics-container',
+        '.player-cinematics',
+        '#shorts-cinematic-container',
+        'ytd-cinematics',
+        'ytm-cinematic-container-renderer',
+        '.ytp-ambilight-container'
+    ].join(',') + ' { display: none !important; visibility: hidden !important; opacity: 0 !important; }' +
+        ' ytd-watch-flexy[cinematics] { --ytd-watch-flexy-cinematics-background: transparent !important; }';
+
     function injectStyles() {
         if (document.getElementById(STYLE_ID)) { return true; }
         var root = document.head || document.documentElement;
@@ -703,6 +719,12 @@
             shorts.id = STYLE_ID + '-shorts';
             shorts.textContent = HIDE_SHORTS_CSS;
             root.appendChild(shorts);
+        }
+        if (!IS_YOUTUBE_MUSIC && featureEnabled('disableAmbientMode')) {
+            var ambient = document.createElement('style');
+            ambient.id = STYLE_ID + '-ambient';
+            ambient.textContent = HIDE_AMBIENT_MODE_CSS;
+            root.appendChild(ambient);
         }
         // Shorts pages keep YouTube's stock UI; transformPlayer() re-enables
         // the sheet when the SPA returns to a regular page.
@@ -3531,7 +3553,8 @@
             toolbar: true,
             hideShorts: false,
             disableAutoplay: false,
-            disableStableVolume: false
+            disableStableVolume: false,
+            disableAmbientMode: false
         };
         var injected = typeof __wblockTubeCleanerFeatures === 'object' ? __wblockTubeCleanerFeatures : null;
         if (!injected) return features;

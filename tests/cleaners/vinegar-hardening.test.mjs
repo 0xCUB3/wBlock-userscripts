@@ -532,6 +532,10 @@ try {
         <meta name="viewport" content="width=device-width">
         <style>#movie_player { width: 390px; height: 220px; } video { width: 100%; height: 100%; }</style>
       </head><body>
+        <div id="player-cinematics-container"><div class="player-cinematics"></div></div>
+        <div id="cinematics"></div>
+        <div id="cinematics-full-bleed-container"></div>
+        <ytm-cinematic-container-renderer></ytm-cinematic-container-renderer>
         <div id="movie_player" class="html5-video-player">
           <div class="html5-video-container"><video playsinline></video></div>
         </div>
@@ -540,7 +544,7 @@ try {
       </body></html>`,
     }));
     await context.addInitScript(`
-      const __wblockTubeCleanerFeatures = { disableAutoplay: true, disableStableVolume: true };
+      const __wblockTubeCleanerFeatures = { disableAutoplay: true, disableStableVolume: true, disableAmbientMode: true };
       window.__ytOverrides = { drc: 1, drcCalls: [], autonavCalls: [], toggleClicks: 0, cancelClicks: 0 };
       document.addEventListener('DOMContentLoaded', () => {
         const player = document.getElementById('movie_player');
@@ -572,6 +576,18 @@ try {
         autonavCalls: window.__ytOverrides.autonavCalls,
         toggleClicks: window.__ytOverrides.toggleClicks,
         cancelClicks: window.__ytOverrides.cancelClicks,
+        ambientStyleInjected: !!document.getElementById('wblock-tc-style-ambient'),
+        cinematicsHidden: [
+          '#cinematics',
+          '#cinematics-full-bleed-container',
+          '#player-cinematics-container',
+          '.player-cinematics',
+          'ytm-cinematic-container-renderer',
+        ].every(sel => {
+          const el = document.querySelector(sel);
+          const cs = el && getComputedStyle(el);
+          return cs && cs.display === 'none' && cs.visibility === 'hidden';
+        }),
       };
     });
 
@@ -581,8 +597,10 @@ try {
     assert.ok(res.autonavCalls.some(([state, force]) => state === 1 && force === true), 'calls player.setAutonavState(1, true)');
     assert.equal(res.toggleClicks, 1, 'flips mobile autonav toggle off');
     assert.equal(res.cancelClicks, 1, 'cancels autonav countdown on ended');
+    assert.equal(res.ambientStyleInjected, true, 'injects ambient-mode stylesheet when disableAmbientMode is true');
+    assert.equal(res.cinematicsHidden, true, 'hides desktop and mobile YouTube ambient/cinematic containers');
     assert.deepEqual(errors, []);
-    console.log('PASS Tube Cleaner iPhone overrides (Disable Autoplay and Disable Stable Volume)');
+    console.log('PASS Tube Cleaner iPhone overrides (Disable Autoplay, Disable Stable Volume, Disable Ambient Mode)');
     await context.close();
   }
 
