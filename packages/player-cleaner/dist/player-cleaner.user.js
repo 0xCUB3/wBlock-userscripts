@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Player Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.64
+// @version      0.1.65
 // @description  Gives custom web players native controls, auto PiP, background playback, restored subtitle and chapter tracks, Now Playing metadata, and remembered playback preferences.
 // @description:de  Bietet Web-Playern native Steuerelemente, Auto-PiP, Hintergrundwiedergabe, wiederhergestellte Untertitel und Kapitel, Now-Playing-Metadaten und gespeicherte Wiedergabeeinstellungen.
 // @description:es  Añade a los reproductores web controles nativos, PiP automático, reproducción en segundo plano, subtítulos y capítulos restaurados, metadatos Now Playing y preferencias recordadas.
@@ -1305,6 +1305,7 @@
         if (!once(video, 'controls')) { return; }
         // Lock remote playback before controls exist: WebKit builds the
         // AirPlay picker from this write.
+        ensureHideStyle(video.getRootNode && video.getRootNode());
         restoreNativeControls(video);
         video.controls = true;
         video.playsInline = true;
@@ -1354,12 +1355,36 @@
     // Chrome hiding
     // ------------------------------------------------------------------
 
-    function ensureHideStyle() {
-        if (document.getElementById('wblock-pc-hide')) { return; }
+    // Custom players (JWPlayer, Video.js, Plyr) hide Safari's native controls
+    // via ::-webkit-media-controls* rules (`display: none`, `opacity: 0`, etc.).
+    // Revert those author declarations back to the UA stylesheet on enhanced
+    // videos without forcing hardcoded layout values like `display: flex`.
+    // Each pseudo-element gets its own rule so an unknown pseudo never drops
+    // the rest of the list.
+    var NATIVE_CONTROL_PSEUDOS = [
+        '::-webkit-media-controls',
+        '::-webkit-media-controls-enclosure',
+        '::-webkit-media-controls-panel',
+        '::-webkit-media-controls-panel-container',
+        '::-webkit-media-controls-start-playback-button',
+        '::-webkit-media-controls-overlay-play-button',
+        '::-webkit-media-controls-play-button'
+    ];
+    var HIDE_STYLE_CSS = '[' + HIDDEN_ATTR + ']{display:none!important;visibility:hidden!important;pointer-events:none!important}' +
+        NATIVE_CONTROL_PSEUDOS.map(function (pseudo) {
+            return 'video[' + ATTR_DONE + ']:not(#_):not(#_)' + pseudo +
+                '{display:revert!important;visibility:revert!important;opacity:revert!important;justify-content:revert!important}';
+        }).join('');
+
+    function ensureHideStyle(root) {
+        var scope = root && root.nodeType === 11 ? root : document;
+        if (scope.getElementById('wblock-pc-hide')) { return; }
+        var target = scope === document ? (document.head || document.documentElement) : scope;
+        if (!target) { return; }
         var style = document.createElement('style');
         style.id = 'wblock-pc-hide';
-        style.textContent = '[' + HIDDEN_ATTR + ']{display:none!important;visibility:hidden!important;pointer-events:none!important}';
-        (document.head || document.documentElement).appendChild(style);
+        style.textContent = HIDE_STYLE_CSS;
+        target.appendChild(style);
     }
 
     function isTextEditing(el) {
@@ -1405,7 +1430,7 @@
     function hide(el) {
         if (hidingFor && hidingFor.hidden.indexOf(el) === -1) { hidingFor.hidden.push(el); }
         if (el.getAttribute(HIDDEN_ATTR) === '1' && el.style.display === 'none') { return; }
-        ensureHideStyle();
+        ensureHideStyle(el.getRootNode && el.getRootNode());
         el.setAttribute(HIDDEN_ATTR, '1');
         // Inline !important as well: design systems re-assert display with
         // their own !important rules.
