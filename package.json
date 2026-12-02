@@ -14,7 +14,7 @@
     "test:redirect-guard": "node tests/redirect-guard.test.mjs",
     "test": "npm run build && npm run check && npm run test:adguard-extra-hosts && npm run test:dark-reader && npm run test:dark-reader-webkit && npm run test:rules && npm run test:redirect-guard && npm run test:cleaners",
     "test:dark-reader-webkit": "node tests/dark-reader-webkit.test.mjs",
-    "test:rules": "node tests/rules/background-recovery.test.mjs && node tests/rules/background-resume.test.mjs && node tests/rules/spurious-play.test.mjs && node tests/rules/quality-watch.test.mjs && node tests/rules/sponsorblock.test.mjs && node tests/rules/auto-pip.test.mjs && node tests/rules/live.test.mjs && node tests/rules/resume.test.mjs && node tests/rules/captions.test.mjs && node tests/rules/redirect-guard.test.mjs"
+    "test:rules": "node tests/rules/background-recovery.test.mjs && node tests/rules/background-resume.test.mjs && node tests/rules/spurious-play.test.mjs && node tests/rules/media-session-captions.test.mjs && node tests/rules/quality-watch.test.mjs && node tests/rules/sponsorblock.test.mjs && node tests/rules/auto-pip.test.mjs && node tests/rules/live.test.mjs && node tests/rules/resume.test.mjs && node tests/rules/captions.test.mjs && node tests/rules/redirect-guard.test.mjs"
   },
   "devDependencies": {
     "gdp-wired": "^0.47.0",

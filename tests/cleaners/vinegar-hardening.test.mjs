@@ -158,6 +158,43 @@ try {
         siteHandlerInstalled,
       };
 
+      // Regression (#11): WebKit's Page::captionPreferencesChanged updates
+      // track.mode synchronously before textTracks 'change' fires, then calls
+      // MediaSession togglecaptions while captionsEnabled still holds the old
+      // value. Inline On must stay On (and hydrate) and inline Off must stay Off.
+      trackEls[0].track.mode = 'showing';
+      window.__msState.handlers.togglecaptions();
+      await new Promise(r => setTimeout(r, 80));
+      const afterInlineOnRace = {
+        enabled: window.__msState.captionsEnabled,
+        modes: trackEls.map(el => el.track.mode),
+        hydratedBlob: /^blob:/.test(trackEls[0].src || ''),
+      };
+      trackEls[0].track.mode = 'disabled';
+      window.__msState.handlers.togglecaptions();
+      const afterInlineOffRace = {
+        enabled: window.__msState.captionsEnabled,
+        modes: trackEls.map(el => el.track.mode),
+      };
+
+      // Regression (#11): WebKit's MediaSession::presentationModeChanged fires
+      // a spurious togglecaptions on fullscreen entry even with captions off.
+      // Drop it during entry, but honor a real toggle once settled in fullscreen.
+      Object.defineProperty(video, 'webkitPresentationMode', { configurable: true, value: 'fullscreen' });
+      window.__msState.handlers.togglecaptions();
+      const afterSpuriousFsToggle = {
+        enabled: window.__msState.captionsEnabled,
+        modes: trackEls.map(el => el.track.mode),
+      };
+      await new Promise(r => setTimeout(r, 550));
+      window.__msState.handlers.togglecaptions();
+      const afterRealFsToggle = {
+        enabled: window.__msState.captionsEnabled,
+        modes: trackEls.map(el => el.track.mode),
+      };
+      Object.defineProperty(video, 'webkitPresentationMode', { configurable: true, value: 'inline' });
+      video.dispatchEvent(new Event('webkitendfullscreen'));
+
       // Playback rate & volume restored and locked against YouTube writes
       const restoredVol = video.volume;
       const restoredRate = video.playbackRate;
@@ -204,6 +241,7 @@ try {
       return {
         mirrorBlocked, forcedModeSync, labels, tlangBeforeSelect, tlangRequests: window.__tlangRequests.length,
         msLabelsBefore, afterSelect, afterToggleOff,
+        afterInlineOnRace, afterInlineOffRace, afterSpuriousFsToggle, afterRealFsToggle,
         audioSelected: window.__audioSelected && window.__audioSelected.id,
         restoredVol, restoredRate, lockedVol, lockedRate,
         muteClicks: window.__muteClicks, pipDisabled, modeCalls,
@@ -228,6 +266,15 @@ try {
     assert.equal(result.afterToggleOff.enabled, false, 'togglecaptions disables active track');
     assert.deepEqual(result.afterToggleOff.modes, ['disabled', 'disabled']);
     assert.equal(result.afterToggleOff.siteHandlerInstalled, false, 'YouTube cannot overwrite togglecaptions');
+    assert.equal(result.afterInlineOnRace.enabled, true, 'inline On + togglecaptions race keeps captions enabled');
+    assert.deepEqual(result.afterInlineOnRace.modes, ['showing', 'disabled'], 'inline On + togglecaptions race keeps track showing');
+    assert.equal(result.afterInlineOnRace.hydratedBlob, true, 'inline On + togglecaptions race hydrates selected track');
+    assert.equal(result.afterInlineOffRace.enabled, false, 'inline Off + togglecaptions race keeps captions disabled');
+    assert.deepEqual(result.afterInlineOffRace.modes, ['disabled', 'disabled'], 'inline Off + togglecaptions race keeps tracks disabled');
+    assert.equal(result.afterSpuriousFsToggle.enabled, false, 'spurious fullscreen-entry togglecaptions is dropped while off');
+    assert.deepEqual(result.afterSpuriousFsToggle.modes, ['disabled', 'disabled'], 'spurious fullscreen-entry togglecaptions leaves tracks disabled');
+    assert.equal(result.afterRealFsToggle.enabled, true, 'real fullscreen togglecaptions turns captions on after entry guard');
+    assert.ok(result.afterRealFsToggle.modes.includes('showing'), 'real fullscreen togglecaptions shows a track');
     assert.ok(result.audioSelected && atob(result.audioSelected.split(';')[1]).includes('original'), 'selects original audio track');
     assert.ok(Math.abs(result.restoredVol - 0.42) < 0.01 && result.restoredRate === 1.75, 'restores volume & rate');
     assert.ok(Math.abs(result.lockedVol - 0.42) < 0.01 && result.lockedRate === 1.75, 'locks volume & rate against site resets');
@@ -658,6 +705,14 @@ try {
       const msLabelsAfterSiteWrite = window.__msState.captionTracks.map(t => t.label);
       window.__msState.handlers.selectcaptiontrack({ trackIndex: 0 });
       const selectedEnabled = window.__msState.captionsEnabled;
+      // Inline Off + togglecaptions race must stay Off, and inline On + togglecaptions race must stay On
+      const pcTrack = Array.from(video.textTracks).find(t => t.kind === 'subtitles' || t.kind === 'captions');
+      pcTrack.mode = 'disabled';
+      window.__msState.handlers.togglecaptions();
+      const pcAfterInlineOffRace = { enabled: window.__msState.captionsEnabled, mode: pcTrack.mode };
+      pcTrack.mode = 'showing';
+      window.__msState.handlers.togglecaptions();
+      const pcAfterInlineOnRace = { enabled: window.__msState.captionsEnabled, mode: pcTrack.mode };
 
       // Spurious play after pause on already-paused video
       Object.defineProperty(video, 'paused', { configurable: true, get: () => true });
@@ -689,6 +744,7 @@ try {
 
       return {
         rateAfterReset, volAfterReset, msLabels, msLabelsAfterSiteWrite, selectedEnabled,
+        pcAfterInlineOffRace, pcAfterInlineOnRace,
         afterSpurious, afterSecond, pipDisabled, modeCalls,
         siteFs: window.__pcSiteFs, sitePip: window.__pcSitePip, siteCtx: window.__pcSiteCtx,
         siteVis: window.__pcSiteVis,
@@ -700,6 +756,8 @@ try {
     assert.ok(pcResult.msLabels.length >= 1, 'Player Cleaner syncs MediaSession captionTracks');
     assert.deepEqual(pcResult.msLabelsAfterSiteWrite, pcResult.msLabels, 'Player Cleaner guards MediaSession captionTracks');
     assert.equal(pcResult.selectedEnabled, true, 'Player Cleaner selectcaptiontrack enables subtitle track');
+    assert.deepEqual(pcResult.pcAfterInlineOffRace, { enabled: false, mode: 'disabled' }, 'Player Cleaner inline Off + togglecaptions race keeps captions off');
+    assert.deepEqual(pcResult.pcAfterInlineOnRace, { enabled: true, mode: 'showing' }, 'Player Cleaner inline On + togglecaptions race keeps captions on');
     assert.equal(pcResult.afterSpurious, 0, 'Player Cleaner drops spurious play after pause on paused video');
     assert.equal(pcResult.afterSecond, 1, 'Player Cleaner allows second play press');
     assert.equal(pcResult.pipDisabled, false, 'Player Cleaner locks disablePictureInPicture false');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Player Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.65
+// @version      0.1.66
 // @description  Gives custom web players native controls, auto PiP, background playback, restored subtitle and chapter tracks, Now Playing metadata, and remembered playback preferences.
 // @description:de  Bietet Web-Playern native Steuerelemente, Auto-PiP, Hintergrundwiedergabe, wiederhergestellte Untertitel und Kapitel, Now-Playing-Metadaten und gespeicherte Wiedergabeeinstellungen.
 // @description:es  Añade a los reproductores web controles nativos, PiP automático, reproducción en segundo plano, subtítulos y capítulos restaurados, metadatos Now Playing y preferencias recordadas.
@@ -1010,32 +1010,94 @@
         return data;
     }
 
+    // Media Session caption toggle synchronization: shared with Tube Cleaner,
+    // proven and held to tests/rules/media-session-captions.rule.mjs.
+    // @gdp-begin mediaSessionCaptionStep
+    function mediaSessionCaptionStep(params, state, input) {
+        var entering = input.pres !== 'inline' && input.pres !== state.lastPres;
+        var enteredAt = entering ? input.t : state.enteredAt;
+        var inEntryGuard = input.pres !== 'inline' && input.t <= enteredAt + params.guard;
+        var wantOn = !state.syncedEnabled;
+        var spuriousEntry = input.op === 'toggle' && wantOn && !input.showing && inEntryGuard;
+        var enable = (input.op === 'select' && input.showing) ||
+            (input.op === 'toggle' && !spuriousEntry && wantOn && !input.showing);
+        var disable = (input.op === 'select' && !input.showing) ||
+            (input.op === 'toggle' && !spuriousEntry && !wantOn && input.showing);
+        var syncedEnabled = input.op === 'sync' || input.op === 'select' ? !!input.showing :
+            input.op === 'toggle' ? (spuriousEntry ? false : wantOn) :
+            state.syncedEnabled;
+        return {
+            syncedEnabled: syncedEnabled,
+            lastPres: input.pres,
+            enteredAt: enteredAt,
+            enable: enable,
+            disable: disable
+        };
+    }
+    // @gdp-end
+
+    var MEDIA_SESSION_CAPTION = { guard: 500 };
+    var mediaSessionCaptionState = { syncedEnabled: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
+
+    function captionPresentationMode(video) {
+        var pm = video && video.webkitPresentationMode;
+        if (pm === 'picture-in-picture' || document.pictureInPictureElement === video) { return 'pip'; }
+        if (pm === 'fullscreen' || (video && video.webkitDisplayingFullscreen) || document.fullscreenElement === video) { return 'fullscreen'; }
+        return 'inline';
+    }
+
+    function stepMediaSessionCaptions(op, showing, video) {
+        mediaSessionCaptionState = mediaSessionCaptionStep(MEDIA_SESSION_CAPTION, mediaSessionCaptionState, {
+            op: op,
+            showing: !!showing,
+            pres: captionPresentationMode(video),
+            t: Math.round(performance.now())
+        });
+        return mediaSessionCaptionState;
+    }
+
     function syncMediaSessionCaptions(video) {
         var session = navigator.mediaSession;
         if (!video || mediaSessionOwner !== video || !video._wblockEnhanced || !session || !('captionTracks' in session)) { return; }
         guardMediaSessionCaptions();
         var tracks = subtitleTracks(video);
         var setHandler = nativeMediaSessionSetActionHandler || (typeof session.setActionHandler === 'function' ? session.setActionHandler : null);
+        var enabled = tracks.some(function (t) { return t.mode === 'showing'; });
+        stepMediaSessionCaptions('sync', enabled, video);
         withCaptionWrite(function () {
             if (setHandler) {
                 var selectIndex = function (idx) {
                     var list = subtitleTracks(video);
-                    list.forEach(function (track, i) { attempt(function () { track.mode = i === idx ? 'showing' : 'disabled'; }); });
+                    list.forEach(function (track, i) {
+                        var mode = i === idx ? 'showing' : 'disabled';
+                        if (track.mode !== mode) { attempt(function () { track.mode = mode; }); }
+                    });
                     savePreference('subtitleLanguage', idx >= 0 && idx < list.length ? (list[idx].language || '') : '');
                     syncMediaSessionCaptions(video);
                 };
                 setHandler.call(session, 'togglecaptions', function () {
                     var list = subtitleTracks(video);
-                    if (list.length) { selectIndex(list.some(function (t) { return t.mode === 'showing'; }) ? -1 : 0); }
+                    if (!list.length) { return; }
+                    var showing = list.some(function (t) { return t.mode === 'showing'; });
+                    var decision = stepMediaSessionCaptions('toggle', showing, video);
+                    if (decision.enable) { selectIndex(0); }
+                    else if (decision.disable) { selectIndex(-1); }
+                    else { syncMediaSessionCaptions(video); }
                 });
-                setHandler.call(session, 'selectcaptiontrack', function (d) { selectIndex(d && typeof d.trackIndex === 'number' ? d.trackIndex : -1); });
+                setHandler.call(session, 'selectcaptiontrack', function (d) {
+                    var idx = d && typeof d.trackIndex === 'number' ? d.trackIndex : -1;
+                    var list = subtitleTracks(video);
+                    stepMediaSessionCaptions('select', idx >= 0 && idx < list.length, video);
+                    selectIndex(idx);
+                });
             }
             session.captionTracks = tracks.map(function (t) { return { label: t.label, language: t.language, enabled: t.mode === 'showing' }; });
-            session.captionsEnabled = tracks.some(function (t) { return t.mode === 'showing'; });
+            session.captionsEnabled = enabled;
         });
     }
 
     function clearMediaSession(video) {
+        mediaSessionCaptionState = { syncedEnabled: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
         var state = stateOf(video);
         var session = navigator.mediaSession;
         var setHandler = nativeMediaSessionSetActionHandler || (session && typeof session.setActionHandler === 'function' ? session.setActionHandler : null);
@@ -1043,6 +1105,10 @@
             (state.mediaActions || []).concat('captionTracks' in session ? ['togglecaptions', 'selectcaptiontrack'] : []).forEach(function (action) {
                 attempt(function () { setHandler.call(session, action, null); });
             });
+            if ('captionTracks' in session) {
+                session.captionTracks = [];
+                session.captionsEnabled = false;
+            }
         });
         if (state.mediaMetadata && session.metadata === state.mediaMetadata) { session.metadata = null; }
         state.mediaActions = state.mediaMetadata = null;
@@ -1090,6 +1156,10 @@
         listen(video, video, 'play', activate);
         listen(video, video, 'playing', function () { if (!IS_IOS) { stepSpuriousPlay('playing', false); } });
         listen(video, video, ['timeupdate', 'ratechange'], updatePosition);
+        listen(video, video, ['webkitbeginfullscreen', 'webkitendfullscreen', 'webkitpresentationmodechanged'], function () {
+            if (mediaSessionOwner !== video) { return; }
+            stepMediaSessionCaptions('presentation', subtitleTracks(video).some(function (t) { return t.mode === 'showing'; }), video);
+        });
         if (video.textTracks) {
             listen(video, video.textTracks, ['addtrack', 'removetrack', 'change'], function () { syncMediaSessionCaptions(video); });
         }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.90
+// @version      0.1.91
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -1039,6 +1039,52 @@
         });
     }
 
+    // Media Session caption toggle synchronization: proven and held to
+    // tests/rules/media-session-captions.rule.mjs.
+    // @gdp-begin mediaSessionCaptionStep
+    function mediaSessionCaptionStep(params, state, input) {
+        var entering = input.pres !== 'inline' && input.pres !== state.lastPres;
+        var enteredAt = entering ? input.t : state.enteredAt;
+        var inEntryGuard = input.pres !== 'inline' && input.t <= enteredAt + params.guard;
+        var wantOn = !state.syncedEnabled;
+        var spuriousEntry = input.op === 'toggle' && wantOn && !input.showing && inEntryGuard;
+        var enable = (input.op === 'select' && input.showing) ||
+            (input.op === 'toggle' && !spuriousEntry && wantOn && !input.showing);
+        var disable = (input.op === 'select' && !input.showing) ||
+            (input.op === 'toggle' && !spuriousEntry && !wantOn && input.showing);
+        var syncedEnabled = input.op === 'sync' || input.op === 'select' ? !!input.showing :
+            input.op === 'toggle' ? (spuriousEntry ? false : wantOn) :
+            state.syncedEnabled;
+        return {
+            syncedEnabled: syncedEnabled,
+            lastPres: input.pres,
+            enteredAt: enteredAt,
+            enable: enable,
+            disable: disable
+        };
+    }
+    // @gdp-end
+
+    var MEDIA_SESSION_CAPTION = { guard: 500 };
+    var mediaSessionCaptionState = { syncedEnabled: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
+
+    function captionPresentationMode(video) {
+        var pm = video && video.webkitPresentationMode;
+        if (pm === 'picture-in-picture') return 'pip';
+        if (pm === 'fullscreen') return 'fullscreen';
+        return videoInNativeFullscreen(video) ? 'fullscreen' : (isPiPActive(video) ? 'pip' : 'inline');
+    }
+
+    function stepMediaSessionCaptions(op, showing, video) {
+        mediaSessionCaptionState = mediaSessionCaptionStep(MEDIA_SESSION_CAPTION, mediaSessionCaptionState, {
+            op: op,
+            showing: !!showing,
+            pres: captionPresentationMode(video),
+            t: Math.round(performance.now())
+        });
+        return mediaSessionCaptionState;
+    }
+
     function syncMediaSessionCaptions(video) {
         var session = navigator.mediaSession;
         if (!video || video !== activeVideo || !featureEnabled('captions') || !session || !('captionTracks' in session)) return;
@@ -1048,36 +1094,74 @@
             withCaptionWrite(function () {
                 setHandler.call(session, 'togglecaptions', function () {
                     if (!activeVideo) return;
-                    toggleNativeSubtitles(activeVideo);
+                    var pool = activeSubtitlePool(activeVideo);
+                    if (!pool.length) return;
+                    var showing = pool.filter(function (t) { return t.mode === 'showing'; })[0];
+                    var decision = stepMediaSessionCaptions('toggle', !!showing, activeVideo);
+                    if (decision.enable) {
+                        var pick = activeVideo._wblockLastSubtitleTrack && pool.indexOf(activeVideo._wblockLastSubtitleTrack) !== -1
+                            ? activeVideo._wblockLastSubtitleTrack
+                            : preferredSubtitleTrack(pool);
+                        pool.forEach(function (t) {
+                            var mode = t === pick ? 'showing' : 'disabled';
+                            if (t.mode !== mode) try { t.mode = mode; } catch (e) {}
+                        });
+                    } else if (decision.disable) {
+                        if (showing) activeVideo._wblockLastSubtitleTrack = showing;
+                        pool.forEach(function (t) {
+                            if (t.mode !== 'disabled') try { t.mode = 'disabled'; } catch (e) {}
+                        });
+                    }
+                    if (decision.syncedEnabled && typeof activeVideo._wblockHydrateSubtitles === 'function') {
+                        activeVideo._wblockHydrateSubtitles();
+                    }
                     syncMediaSessionCaptions(activeVideo);
                 });
                 setHandler.call(session, 'selectcaptiontrack', function (details) {
                     if (!activeVideo) return;
                     var pool = activeSubtitlePool(activeVideo);
                     var idx = details && typeof details.trackIndex === 'number' ? details.trackIndex : -1;
-                    pool.forEach(function (t, i) { try { t.mode = i === idx ? 'showing' : 'disabled'; } catch (e) {} });
-                    if (idx >= 0 && idx < pool.length) activeVideo._wblockLastSubtitleTrack = pool[idx];
+                    var valid = idx >= 0 && idx < pool.length;
+                    stepMediaSessionCaptions('select', valid, activeVideo);
+                    pool.forEach(function (t, i) {
+                        var mode = i === idx ? 'showing' : 'disabled';
+                        if (t.mode !== mode) try { t.mode = mode; } catch (e) {}
+                    });
+                    if (valid) {
+                        activeVideo._wblockLastSubtitleTrack = pool[idx];
+                        if (typeof activeVideo._wblockHydrateSubtitles === 'function') activeVideo._wblockHydrateSubtitles();
+                    }
                     syncMediaSessionCaptions(activeVideo);
                 });
                 mediaSessionCaptionHandlersBound = true;
             });
         }
         var tracks = activeSubtitlePool(video);
+        var enabled = tracks.some(function (t) { return t.mode === 'showing'; });
+        stepMediaSessionCaptions('sync', enabled, video);
         withCaptionWrite(function () {
             session.captionTracks = tracks.map(function (t) { return { label: t.label, language: t.language, enabled: t.mode === 'showing' }; });
-            session.captionsEnabled = tracks.some(function (t) { return t.mode === 'showing'; });
+            session.captionsEnabled = enabled;
         });
     }
 
     function clearMediaSessionCaptions() {
-        if (!mediaSessionCaptionHandlersBound) return;
-        mediaSessionCaptionHandlersBound = false;
+        mediaSessionCaptionState = { syncedEnabled: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
         var session = navigator.mediaSession;
-        var setHandler = nativeSetActionHandler || (session && typeof session.setActionHandler === 'function' ? session.setActionHandler : null);
-        if (session && setHandler) {
+        if (mediaSessionCaptionHandlersBound) {
+            mediaSessionCaptionHandlersBound = false;
+            var setHandler = nativeSetActionHandler || (session && typeof session.setActionHandler === 'function' ? session.setActionHandler : null);
+            if (session && setHandler) {
+                withCaptionWrite(function () {
+                    setHandler.call(session, 'togglecaptions', null);
+                    setHandler.call(session, 'selectcaptiontrack', null);
+                });
+            }
+        }
+        if (session && ('captionTracks' in session)) {
             withCaptionWrite(function () {
-                setHandler.call(session, 'togglecaptions', null);
-                setHandler.call(session, 'selectcaptiontrack', null);
+                session.captionTracks = [];
+                session.captionsEnabled = false;
             });
         }
     }
@@ -4375,7 +4459,7 @@
             if (altPromise) return altPromise;
             usedAlt = true;
             altPromise = alternateCaptionTracks(subtitleVideoId, signal).then(function (alt) {
-                if (cancelled || !alt.length) return false;
+                if (cancelled || !alt.length) { altPromise = null; usedAlt = false; return false; }
                 var byKey = {}, byLang = {};
                 withAutoTranslatedTrack(alt).forEach(function (d) {
                     byKey[captionTrackKey(d)] = d;
@@ -4387,7 +4471,7 @@
                     if (rep && pendingDefs) pendingDefs.set(el, rep);
                 });
                 return true;
-            }).catch(function () { return false; });
+            }).catch(function () { altPromise = null; usedAlt = false; return false; });
             return altPromise;
         }
 
@@ -4417,6 +4501,7 @@
         function hydrateActiveTracks() {
             elements.forEach(function (el) { if (el.track && el.track.mode !== 'disabled') ensureTrackLoaded(el); });
         }
+        video._wblockHydrateSubtitles = hydrateActiveTracks;
 
         function install(definitions) {
             if (cancelled || !definitions.length) return;
@@ -4458,10 +4543,12 @@
 
         function loadTracks(tracks) {
             subtitleVideoId = nativeSubtitleVideoId(player);
-            usedAlt = captionsNeedAlternateClient(tracks);
-            var candidates = usedAlt ? alternateCaptionTracks(subtitleVideoId, controller ? controller.signal : undefined) : Promise.resolve(tracks);
+            var wantAlt = captionsNeedAlternateClient(tracks);
+            var candidates = wantAlt ? alternateCaptionTracks(subtitleVideoId, controller ? controller.signal : undefined) : Promise.resolve(tracks);
             candidates.then(function (list) {
-                if (!cancelled) install(withAutoTranslatedTrack(list && list.length ? list : tracks));
+                if (cancelled) return;
+                usedAlt = !!(wantAlt && list && list.length);
+                install(withAutoTranslatedTrack(list && list.length ? list : tracks));
             }).catch(function (error) {
                 if (!cancelled && (!error || error.name !== 'AbortError')) log('native subtitles unavailable', error);
             });
@@ -4649,6 +4736,7 @@
         }
         function onFullscreenSubtitles(event) {
             disableForeignSubtitles(false);
+            stepMediaSessionCaptions('presentation', activeSubtitlePool(video).some(function (t) { return t.mode === 'showing'; }), video);
             if (event && event.type === 'webkitbeginfullscreen' && pumpedWhileHidden) {
                 pumpedWhileHidden = false;
                 resyncSubtitleSelection();
@@ -4662,7 +4750,7 @@
             resyncSubtitleSelection();
         });
         onActive(video, 'timeupdate', onPiPCaptionTick);
-        onActive(video, ['webkitbeginfullscreen', 'webkitendfullscreen'], onFullscreenSubtitles);
+        onActive(video, ['webkitbeginfullscreen', 'webkitendfullscreen', 'webkitpresentationmodechanged'], onFullscreenSubtitles);
         if (video.textTracks && typeof video.textTracks.addEventListener === 'function') {
             onActive(video.textTracks, 'addtrack', onTrackAdded);
             onActive(video.textTracks, 'removetrack', function () { syncMediaSessionCaptions(video); });
@@ -4672,6 +4760,7 @@
 
         registerCleanup(function () {
             cancelled = true;
+            if (video._wblockHydrateSubtitles === hydrateActiveTracks) delete video._wblockHydrateSubtitles;
             stopRetry();
             stopSubtitleVisibility();
             clearMediaSessionCaptions();
@@ -6650,7 +6739,11 @@
         var showing = tracks.filter(function (t) { return t.mode === 'showing'; })[0];
         var pick = showing ? null : (video._wblockLastSubtitleTrack && tracks.indexOf(video._wblockLastSubtitleTrack) !== -1 ? video._wblockLastSubtitleTrack : preferredSubtitleTrack(tracks));
         if (showing) video._wblockLastSubtitleTrack = showing;
-        tracks.forEach(function (t) { try { t.mode = t === pick ? 'showing' : 'disabled'; } catch (e) {} });
+        tracks.forEach(function (t) {
+            var mode = t === pick ? 'showing' : 'disabled';
+            if (t.mode !== mode) try { t.mode = mode; } catch (e) {}
+        });
+        if (pick && typeof video._wblockHydrateSubtitles === 'function') video._wblockHydrateSubtitles();
         syncMediaSessionCaptions(video);
         return true;
     }
