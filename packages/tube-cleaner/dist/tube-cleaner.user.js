@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.91
+// @version      0.1.92
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -4440,8 +4440,10 @@
         var cancelled = false, started = false, attempts = 0, retryTimer = null;
         var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         var elements = [], blobUrls = [], usedAlt = false, altPromise = null, subtitleVideoId = null;
+        var placeholderUrl = null;
         var pendingDefs = typeof WeakMap === 'function' ? new WeakMap() : null;
         var trackStates = typeof WeakMap === 'function' ? new WeakMap() : null;
+        var readyUrls = typeof WeakMap === 'function' ? new WeakMap() : null;
 
         function stopRetry() { if (retryTimer !== null) clearInterval(retryTimer); retryTimer = null; }
 
@@ -4475,8 +4477,33 @@
             return altPromise;
         }
 
+        // WebKit skips HTMLTrackElement::scheduleLoad() while mode is disabled
+        // and only retries on a later mode change from readyState NONE. Seed
+        // each track with a valid empty VTT placeholder so WebKit never marks
+        // it TRACK_ERROR, and only swap in the fetched Blob URL while the track
+        // is actually active (hidden or showing) so WebKit loads its cues (#11).
+        function attachTrackUrl(el, url) {
+            if (cancelled || !el || !url) return false;
+            if (!el.track || el.track.mode === 'disabled') {
+                if (readyUrls) readyUrls.set(el, url);
+                if (trackStates) trackStates.set(el, 'ready');
+                return false;
+            }
+            if (readyUrls) readyUrls.delete(el);
+            if (trackStates) trackStates.set(el, 'loaded');
+            el.src = url;
+            return true;
+        }
+
         function ensureTrackLoaded(el) {
-            if (cancelled || !el || !pendingDefs || !trackStates || trackStates.get(el)) return;
+            if (cancelled || !el || !pendingDefs || !trackStates) return;
+            var state = trackStates.get(el);
+            if (state === 'ready' && readyUrls) {
+                var readyUrl = readyUrls.get(el);
+                if (readyUrl) attachTrackUrl(el, readyUrl);
+                return;
+            }
+            if (state) return;
             var def = pendingDefs.get(el);
             if (!def) return;
             trackStates.set(el, 'loading');
@@ -4492,9 +4519,8 @@
                 if (!vtt) { trackStates.delete(el); return; }
                 var url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
                 blobUrls.push(url);
-                trackStates.set(el, 'loaded');
                 pendingDefs.delete(el);
-                el.src = url;
+                attachTrackUrl(el, url);
             }).catch(function () { if (!cancelled) trackStates.delete(el); });
         }
 
@@ -4509,6 +4535,10 @@
                 return (t.kind === 'subtitles' || t.kind === 'captions') && t.mode === 'showing';
             })[0] || null;
             removeForeignTrackElements();
+            if (!placeholderUrl) {
+                placeholderUrl = URL.createObjectURL(new Blob(['WEBVTT\n\n'], { type: 'text/vtt' }));
+                blobUrls.push(placeholderUrl);
+            }
             var seen = {};
             definitions.forEach(function (def) {
                 var key = captionUrl(def) && captionTrackKey(def);
@@ -4519,6 +4549,7 @@
                     el.kind = 'subtitles';
                     el.srclang = def.languageCode || '';
                     el.label = youtubeText(def.name) || el.srclang || 'CC';
+                    el.src = placeholderUrl;
                     el.setAttribute('data-wblock-native-subtitle', key);
                     if (pendingDefs) pendingDefs.set(el, def);
                     protectOwnedTrackElement(video, el);
@@ -4654,7 +4685,6 @@
         function disableForeignSubtitles(transferShowing) {
             var owned = ownedSubtitleTracks(video);
             if (!owned.length || !video.textTracks) return;
-            removeForeignTrackElements();
             var ownedShowing = false;
             for (var o = 0; o < owned.length; o++) {
                 if (owned[o].mode === 'showing') { ownedShowing = true; break; }
@@ -4675,6 +4705,7 @@
                     transferFrom = track;
                 }
             }
+            removeForeignTrackElements();
             if (transferFrom) {
                 var replacement = matchingSubtitleTrack(owned, transferFrom.language);
                 if (replacement) {
@@ -4736,6 +4767,7 @@
         }
         function onFullscreenSubtitles(event) {
             disableForeignSubtitles(false);
+            hydrateActiveTracks();
             stepMediaSessionCaptions('presentation', activeSubtitlePool(video).some(function (t) { return t.mode === 'showing'; }), video);
             if (event && event.type === 'webkitbeginfullscreen' && pumpedWhileHidden) {
                 pumpedWhileHidden = false;

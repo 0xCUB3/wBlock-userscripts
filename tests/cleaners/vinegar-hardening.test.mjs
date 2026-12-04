@@ -134,6 +134,7 @@ try {
       // Auto-translated track added for en-US on a Japanese-only video (lazy: 0 requests until selected)
       const trackEls = Array.from(video.querySelectorAll('track[data-wblock-native-subtitle]'));
       const labels = trackEls.map(el => el.label);
+      const initialSrcs = trackEls.map(el => el.src);
       const tlangBeforeSelect = window.__tlangRequests.length;
 
       // MediaSession captionTracks synced and locked against YouTube overwrites
@@ -148,8 +149,9 @@ try {
         enabled: window.__msState.captionsEnabled,
         modes: trackEls.map(el => el.track.mode),
         msEnabled: window.__msState.captionTracks.map(t => t.enabled),
-        selectedBlob: /^blob:/.test(trackEls[1].src || ''),
-        unselectedEmpty: !trackEls[0].getAttribute('src'),
+        selectedBlob: /^blob:/.test(trackEls[1].src || '') && trackEls[1].src !== initialSrcs[1],
+        selectedCues: trackEls[1].track.cues ? trackEls[1].track.cues.length : 0,
+        unselectedPlaceholder: /^blob:/.test(initialSrcs[0] || '') && trackEls[0].src === initialSrcs[0],
       };
       window.__msState.handlers.togglecaptions();
       const afterToggleOff = {
@@ -168,7 +170,7 @@ try {
       const afterInlineOnRace = {
         enabled: window.__msState.captionsEnabled,
         modes: trackEls.map(el => el.track.mode),
-        hydratedBlob: /^blob:/.test(trackEls[0].src || ''),
+        hydratedBlob: /^blob:/.test(trackEls[0].src || '') && trackEls[0].src !== initialSrcs[0],
       };
       trackEls[0].track.mode = 'disabled';
       window.__msState.handlers.togglecaptions();
@@ -261,8 +263,9 @@ try {
     assert.equal(result.afterSelect.enabled, true, 'selectcaptiontrack enables chosen track');
     assert.deepEqual(result.afterSelect.modes, ['disabled', 'showing']);
     assert.deepEqual(result.afterSelect.msEnabled, [false, true]);
-    assert.equal(result.afterSelect.selectedBlob, true, 'selected track receives Blob src');
-    assert.equal(result.afterSelect.unselectedEmpty, true, 'unselected track stays unloaded');
+    assert.equal(result.afterSelect.selectedBlob, true, 'selected track receives fetched Blob src');
+    assert.equal(result.afterSelect.selectedCues, 1, 'selected track loads actual WebVTT cues');
+    assert.equal(result.afterSelect.unselectedPlaceholder, true, 'unselected track stays on empty placeholder blob');
     assert.equal(result.afterToggleOff.enabled, false, 'togglecaptions disables active track');
     assert.deepEqual(result.afterToggleOff.modes, ['disabled', 'disabled']);
     assert.equal(result.afterToggleOff.siteHandlerInstalled, false, 'YouTube cannot overwrite togglecaptions');
@@ -768,6 +771,126 @@ try {
     assert.equal(pcResult.siteVis, 0, 'Player Cleaner stops site visibilitychange/webkitvisibilitychange on hide');
     assert.deepEqual(errors, []);
     console.log('PASS Player Cleaner hardening (MediaSession captions, playback lock, PiP/FS/ctx guards, spurious play, visibility blocking)');
+    await context.close();
+  }
+
+  // ------------------------------------------------------------------
+  // 4. Tube Cleaner (#11): lazy subtitle delayed fetch + off mid-fetch +
+  //    re-select must load real cues (no TRACK_ERROR or stale placeholder),
+  //    and showing foreign DOM <track> transfers before removal.
+  // ------------------------------------------------------------------
+  {
+    const context = await browser.newContext(devices['iPhone 13']);
+    await context.addInitScript(`
+      window.__captionFetches = 0;
+      window.__resolveDelayedVtt = null;
+      window.ytInitialPlayerResponse = {
+        captions: {
+          playerCaptionsTracklistRenderer: {
+            captionTracks: [
+              { baseUrl: 'https://captions.test/en?lang=en', languageCode: 'en', name: { simpleText: 'English (auto-generated)' }, vssId: 'a.en' }
+            ]
+          }
+        }
+      };
+      const _origFetch = window.fetch;
+      window.fetch = function (input) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url.indexOf('https://captions.test/') === 0) {
+          window.__captionFetches++;
+          return new Promise(resolve => {
+            window.__resolveDelayedVtt = () => resolve(new Response(
+              'WEBVTT\\n\\n00:00:00.000 --> 00:00:05.000\\nDelayed cue loaded\\n',
+              { status: 200, headers: { 'Content-Type': 'text/vtt' } }
+            ));
+          });
+        }
+        return _origFetch ? _origFetch.apply(this, arguments) : Promise.reject(new Error('no fetch'));
+      };
+    ` + '\n' + tubeScript);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(tubeFixture);
+    await page.waitForSelector('.wblock-tc-native');
+    await page.waitForFunction(() => document.querySelectorAll('track[data-wblock-native-subtitle]').length === 1);
+
+    const lazyRes = await page.evaluate(async () => {
+      const video = document.querySelector('#movie_player video');
+      const el = video.querySelector('track[data-wblock-native-subtitle]');
+      const placeholderSrc = el.src;
+      const fetchesBefore = window.__captionFetches;
+
+      // 1. Turn subtitles on while VTT response is still in flight.
+      el.track.mode = 'showing';
+      await new Promise(r => setTimeout(r, 40));
+      const readyStateWhileLoading = el.readyState;
+
+      // 2. Turn subtitles off BEFORE the delayed VTT resolves.
+      el.track.mode = 'disabled';
+      await new Promise(r => setTimeout(r, 20));
+      window.__resolveDelayedVtt();
+      await new Promise(r => setTimeout(r, 60));
+      const srcWhileDisabled = el.src;
+
+      // 3. Turn subtitles back on -> ready Blob attaches while active and WebKit loads cues.
+      el.track.mode = 'showing';
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline && !(el.readyState === 2 && el.track.cues && el.track.cues.length > 0)) {
+        await new Promise(r => setTimeout(r, 20));
+      }
+      const afterReselect = {
+        mode: el.track.mode,
+        readyState: el.readyState,
+        cueCount: el.track.cues ? el.track.cues.length : 0,
+        cueText: el.track.cues && el.track.cues[0] ? el.track.cues[0].text : '',
+        srcChanged: el.src !== placeholderSrc,
+        fetchesAfter: window.__captionFetches,
+      };
+
+      // 4. Foreign DOM <track> whose kind becomes "subtitles" and is activated
+      //    while owned track is off must transfer showing to our owned track
+      //    BEFORE the foreign element is detached.
+      el.track.mode = 'disabled';
+      await new Promise(r => setTimeout(r, 20));
+      const foreignEl = document.createElement('track');
+      foreignEl.kind = 'metadata';
+      foreignEl.srclang = 'en';
+      foreignEl.label = 'Foreign English';
+      Node.prototype.appendChild.call(video, foreignEl);
+      await new Promise(r => setTimeout(r, 30));
+      foreignEl.kind = 'subtitles';
+      foreignEl.track.mode = 'showing';
+      await new Promise(r => setTimeout(r, 40));
+      const afterForeignDomShowing = {
+        foreignConnected: foreignEl.isConnected,
+        ownedMode: el.track.mode,
+      };
+
+      return {
+        fetchesBefore,
+        placeholderBlob: /^blob:/.test(placeholderSrc || ''),
+        readyStateWhileLoading,
+        keptPlaceholderWhileDisabled: srcWhileDisabled === placeholderSrc,
+        afterReselect,
+        afterForeignDomShowing,
+      };
+    });
+
+    assert.equal(lazyRes.fetchesBefore, 0, 'does not fetch VTT before first selection');
+    assert.equal(lazyRes.placeholderBlob, true, 'seeds lazy <track> with valid empty placeholder blob');
+    assert.notEqual(lazyRes.readyStateWhileLoading, 3, 'never enters TRACK_ERROR while VTT fetch is pending');
+    assert.equal(lazyRes.keptPlaceholderWhileDisabled, true, 'defers real Blob assignment until track is active');
+    assert.equal(lazyRes.afterReselect.mode, 'showing', 'track stays showing after re-selection');
+    assert.equal(lazyRes.afterReselect.readyState, 2, 'track reaches LOADED readyState after re-selection');
+    assert.equal(lazyRes.afterReselect.cueCount, 1, 'loads actual WebVTT cues after off-mid-fetch re-selection');
+    assert.equal(lazyRes.afterReselect.cueText, 'Delayed cue loaded', 'renders expected WebVTT cue text');
+    assert.equal(lazyRes.afterReselect.srcChanged, true, 'replaces placeholder with fetched Blob URL');
+    assert.equal(lazyRes.afterReselect.fetchesAfter, 1, 'does not re-fetch already-fetched VTT');
+    assert.equal(lazyRes.afterForeignDomShowing.foreignConnected, false, 'removes foreign DOM <track> element');
+    assert.equal(lazyRes.afterForeignDomShowing.ownedMode, 'showing', 'transfers showing from foreign DOM <track> before detaching it');
+    assert.deepEqual(errors, []);
+    console.log('PASS Tube Cleaner #11 lazy delayed-fetch off/reselect cue loading and foreign DOM track transfer');
     await context.close();
   }
 } finally {
