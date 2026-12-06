@@ -138,6 +138,59 @@ try {
     console.log('PASS: Safari 26.2+ Cross-Site Redirect Protection blocks unsolicited redirects and allows legit flows');
     await context.close();
   }
+
+  // 3. Issue #1196: initial-HTML <meta http-equiv="refresh" content="0; url=...">
+  // must stay blocked in WebKit (node.remove() alone does not cancel WebKit's
+  // already-scheduled NavigationScheduler redirect; window.stop() does).
+  for (const [label, contentAttr, expectedDest] of [
+    [
+      '0-second semicolon url= redirect (kastropolites.com pattern)',
+      '0; url=https://evil.pages.dev/help/?123&extra=abc',
+      'https://evil.pages.dev/help/?123&extra=abc',
+    ],
+    [
+      'comma-delimited refresh without url= prefix and semicolon in URL',
+      '0, https://evil.pages.dev/go?a=1;b=2',
+      'https://evil.pages.dev/go?a=1;b=2',
+    ],
+  ]) {
+    const context = await browser.newContext();
+    let leakedRequests = [];
+    await context.route('**/*', route => {
+      const url = route.request().url();
+      if (url.startsWith('https://compromised.example')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<html><head><meta http-equiv="refresh" content="${contentAttr}"></head><body><p>Origin</p></body></html>`,
+        });
+      } else {
+        leakedRequests.push(url);
+        route.fulfill({ contentType: 'text/html', body: '<html><body>EVIL</body></html>' });
+      }
+    });
+    await context.addInitScript({ content: navShim });
+    await context.addInitScript({ content: source });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto('https://compromised.example/', { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+    const metaResult = await page.evaluate(() => ({
+      href: location.href,
+      hasMeta: !!document.querySelector('meta[http-equiv="refresh"]'),
+      hasBanner: !!document.querySelector('[data-wblock-redirect-guard]'),
+      state: window.__wblockRedirectGuardDebug.state(),
+    }));
+    assert.equal(metaResult.href, 'https://compromised.example/', `${label}: must stay on origin`);
+    assert.deepEqual(leakedRequests, [], `${label}: must not navigate to cross-site refresh target`);
+    assert.equal(metaResult.hasMeta, false, `${label}: meta tag removed`);
+    assert.equal(metaResult.hasBanner, true, `${label}: blocked banner shown`);
+    assert.equal(metaResult.state.pendingUrl, expectedDest, `${label}: pendingUrl recorded`);
+    assert.equal(metaResult.state.blockedCount, 1, `${label}: counted once without duplicates`);
+    assert.deepEqual(errors, []);
+    console.log(`PASS: ${label}`);
+    await context.close();
+  }
 } finally {
   await browser.close();
 }

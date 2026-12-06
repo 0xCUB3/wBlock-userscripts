@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cross-Site Redirect Protection
 // @namespace    com.skula.wblock
-// @version      0.1.0
+// @version      0.1.1
 // @description  Blocks unsolicited cross-site redirects on Safari 26.2+ while allowing normal clicks, same-site navigation, and per-site exceptions.
 // @author       wBlock
 // @homepageURL  https://github.com/0xCUB3/wBlock-userscripts
@@ -330,15 +330,19 @@
     // ------------------------------------------------------------------
 
     function parseMetaRefreshUrl(content) {
-        var match = /;\s*url\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]+))/i.exec(String(content || ''));
+        var str = String(content || '').trim();
+        // HTML spec "shared declarative refresh steps": optional numeric delay,
+        // delimiter (;, comma, or whitespace), optional "url=", and quoted or
+        // unquoted target URL.
+        var match = /^\d*(?:\.\d+)?\s*(?:[;,]\s*|\s+)(?:url\s*=\s*)?(?:"([^"]*)"|'([^']*)'|(\S+))/i.exec(str);
         if (!match) return null;
-        var raw = (match[1] || match[2] || match[3] || '').trim();
+        var raw = (match[1] !== undefined ? match[1] : match[2] !== undefined ? match[2] : match[3] || '').trim();
         if (!raw) return null;
         try { return new URL(raw, location.href).href; } catch (e) { return null; }
     }
 
     function inspectMetaRefresh(node) {
-        if (!node || node.nodeType !== 1 || node.tagName !== 'META') return;
+        if (!node || node.nodeType !== 1 || node.tagName !== 'META' || !node.isConnected) return;
         var httpEquiv = node.getAttribute('http-equiv');
         if (!httpEquiv || httpEquiv.toLowerCase() !== 'refresh') return;
         var targetUrl = parseMetaRefreshUrl(node.getAttribute('content'));
@@ -352,6 +356,11 @@
         });
         if (next.block) {
             try { node.remove(); } catch (e) {}
+            // WebKit schedules <meta http-equiv="refresh"> in NavigationScheduler
+            // as soon as the element is parsed and does not cancel it when the node
+            // is removed (nor fire a cancelable Navigation API event cross-origin).
+            // window.stop() cancels the pending scheduled redirect.
+            try { if (typeof window.stop === 'function') window.stop(); } catch (e) {}
             showBlockedBanner(targetUrl);
         }
     }
@@ -370,21 +379,27 @@
     try {
         var observer = new MutationObserver(function (records) {
             for (var i = 0; i < records.length; i++) {
-                var added = records[i].addedNodes;
+                var rec = records[i];
+                if (rec.type === 'attributes') {
+                    inspectMetaRefresh(rec.target);
+                    continue;
+                }
+                var added = rec.addedNodes;
                 for (var j = 0; j < added.length; j++) scanMetaRefresh(added[j]);
             }
         });
-        if (document.documentElement) {
-            observer.observe(document.documentElement, { childList: true, subtree: true });
-            scanMetaRefresh(document.documentElement);
-        } else {
-            document.addEventListener('DOMContentLoaded', function () {
-                if (document.documentElement) {
-                    observer.observe(document.documentElement, { childList: true, subtree: true });
-                    scanMetaRefresh(document.documentElement);
-                }
-            }, { once: true });
-        }
+        // Observe `document` directly so we catch <meta http-equiv="refresh">
+        // even at document-start before document.documentElement exists.
+        observer.observe(document, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['http-equiv', 'content']
+        });
+        scanMetaRefresh(document);
+        document.addEventListener('DOMContentLoaded', function () {
+            scanMetaRefresh(document);
+        }, { once: true });
     } catch (e) { /* ignore */ }
 
     window.__wblockRedirectGuardDebug = {
