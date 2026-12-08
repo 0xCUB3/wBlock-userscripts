@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.92
+// @version      0.1.93
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -1479,7 +1479,7 @@
             try {
                 if (player && typeof player.isMuted === 'function' && player.isMuted() !== video.muted) {
                     var btn = player.querySelector('.ytp-mute-button');
-                    if (btn) btn.click();
+                    if (btn) clickSilently(btn);
                 }
             } catch (e) {}
         });
@@ -3705,7 +3705,7 @@
                         'ytm-autonav-toggle-button-renderer button[aria-pressed="true"], ' +
                         '.ytp-autonav-toggle-button[aria-checked="true"]'
                     );
-                    if (toggle && typeof toggle.click === 'function') toggle.click();
+                    if (toggle) clickSilently(toggle);
                 } catch (e) { /* ignore */ }
             }
         }
@@ -3719,7 +3719,7 @@
                     'ytm-autonav-bar .autonav-cancel-button, ' +
                     '.ytp-autonav-endscreen-countdown-overlay button'
                 );
-                if (cancel && typeof cancel.click === 'function') cancel.click();
+                if (cancel) clickSilently(cancel);
             } catch (e) { /* ignore */ }
         }
 
@@ -5130,6 +5130,17 @@
         return 'tiny';
     }
 
+    var internalClickDepth = 0;
+
+    // Programmatic clicks on YouTube's own hidden controls bubble to document;
+    // mark them so our own outside-click listeners never dismiss open menus.
+    function clickSilently(el) {
+        if (!el || typeof el.click !== 'function') return;
+        internalClickDepth++;
+        try { el.click(); }
+        finally { internalClickDepth--; }
+    }
+
     // Click YouTube's internal settings button to open the quality menu
     function openSettingsMenu(player) {
         var settingsBtn = player.querySelector('.ytp-settings-button') ||
@@ -5138,7 +5149,7 @@
         if (!settingsBtn) { warn('openSettings: no settings button'); return false; }
         var expanded = settingsBtn.getAttribute('aria-expanded') === 'true' ||
             player.classList.contains('ytp-settings-menu-open');
-        if (!expanded) { settingsBtn.click(); }
+        if (!expanded) { clickSilently(settingsBtn); }
         return true;
     }
 
@@ -5150,7 +5161,7 @@
             var content = item.querySelector('.ytp-menuitem-content');
             if (content && content.textContent && content.textContent.match(/\d{3,}/)) {
                 // This is the quality menu item (has resolution numbers)
-                item.click();
+                clickSilently(item);
                 return true;
             }
         }
@@ -5158,7 +5169,7 @@
         for (var j = 0; j < menuItems.length; j++) {
             var label = menuItems[j].querySelector('.ytp-menuitem-label');
             if (label && label.textContent && label.textContent.toLowerCase().indexOf('quality') !== -1) {
-                menuItems[j].click();
+                clickSilently(menuItems[j]);
                 return true;
             }
         }
@@ -5193,7 +5204,7 @@
 
         if (bestMatch && bestScore > 0) {
             log('clicking quality option:', bestMatch.textContent);
-            bestMatch.click();
+            clickSilently(bestMatch);
             return true;
         }
 
@@ -5204,13 +5215,13 @@
     function closeSettingsPanel(player) {
         var backBtn = player.querySelector('.ytp-panel-header button');
         if (backBtn) {
-            backBtn.click();
+            clickSilently(backBtn);
             return true;
         }
         // Click the settings button again to toggle it closed
         var settingsBtn = player.querySelector('.ytp-settings-button');
         if (settingsBtn) {
-            settingsBtn.click();
+            clickSilently(settingsBtn);
         }
         return false;
     }
@@ -5853,6 +5864,7 @@
 
         // Close menu on outside click
         function onDocumentClick() {
+            if (internalClickDepth > 0) return;
             qualityMenu.style.display = 'none';
         }
         document.addEventListener('click', onDocumentClick);
@@ -6159,7 +6171,10 @@
             }
         });
         sponsorMenu.addEventListener('click', function (e) { e.stopPropagation(); });
-        function onSponsorOutsideClick() { hideSponsorMenu(); }
+        function onSponsorOutsideClick() {
+            if (internalClickDepth > 0) return;
+            hideSponsorMenu();
+        }
         document.addEventListener('click', onSponsorOutsideClick);
         registerCleanup(function () {
             document.removeEventListener('click', onSponsorOutsideClick);

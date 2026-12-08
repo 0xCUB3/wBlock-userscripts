@@ -1049,6 +1049,21 @@ async function iosQualityLadderCheck(page, scenario) {
     const current = window.__wblockTubeDebug.getCurrentQuality();
     return { pass: current === 'hd1440', detail: `current=${current}` };
   }, { arg: optionCount });
+  await check(page, scenario, 'keeps the quality menu open during in-flight YouTube settings clicks', async () => {
+    const button = document.querySelector('.wblock-tc-quality-button');
+    const menu = document.querySelector('.wblock-tc-quality-menu');
+    if (!button || !menu) return { pass: false, detail: 'missing quality button or menu' };
+    window.__wblockTubeDebug.setQuality('hd1080');
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const stayedOpen = menu.style.display === 'block';
+    document.body.click();
+    const closedOnOutsideClick = menu.style.display === 'none';
+    return {
+      pass: stayedOpen && closedOnOutsideClick,
+      detail: `stayedOpen=${stayedOpen} closedOnOutsideClick=${closedOnOutsideClick}`,
+    };
+  });
   await page.evaluate(() => {
     const player = document.getElementById('movie_player');
     if (player.__origAvailable) player.getAvailableQualityLevels = player.__origAvailable;
