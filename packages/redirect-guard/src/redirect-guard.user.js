@@ -3,6 +3,7 @@
 // @namespace    com.skula.wblock
 // @version      0.1.1
 // @description  Blocks unsolicited cross-site redirects on Safari 26.2+ while allowing normal clicks, same-site navigation, and per-site exceptions.
+// @description:ja  Safari 26.2以降において、通常のクリック、同一サイト内のナビゲーション、およびサイトごとの例外を許可しつつ、迷惑なクロスサイトリダイレクトをブロックします。
 // @author       wBlock
 // @homepageURL  https://github.com/0xCUB3/wBlock-userscripts
 // @match        http://*/*
