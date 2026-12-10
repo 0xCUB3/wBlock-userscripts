@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.93
+// @version      0.1.94
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -2511,7 +2511,7 @@
         // stalled, progress, and related events to maintain the stream. The
         // iOS toolbar contains only a compact quality selector positioned above
         // Safari's native controls; playback remains owned by the video element.
-        if (featureEnabled('toolbar')) buildToolbar(player, video);
+        buildToolbar(player, video);
         registerCleanup(setupAutoPiP(video, true));
         registerCleanup(setupBackgroundResume(video));
         registerCleanup(setupBackgroundRecovery(video, function () {
@@ -4986,7 +4986,7 @@
 
         // Check if we already processed this video.
         var videoId = youtubeVideoIdentity(player) || '';
-        var toolbarMissing = featureEnabled('toolbar') && !player.querySelector('.wblock-tc-toolbar');
+        var toolbarMissing = !player.querySelector('.wblock-tc-toolbar');
         if (player.getAttribute(ATTR_CLEANED) === videoId && activeVideo === video && !toolbarMissing) return;
         player.setAttribute(ATTR_CLEANED, videoId);
 
@@ -5733,6 +5733,7 @@
         // tap to the video surface. (Shorts never builds a toolbar; the
         // cleaner is fully suspended there.)
         toolbar.style.cssText = toolbarBoxStyle();
+        var toolbarEnabled = featureEnabled('toolbar');
 
         var btnStyle = 'background:rgba(0,0,0,0.7);color:#fff;border:none;border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;-webkit-user-select:none;user-select:none';
         // On iOS, use larger touch targets (minimum 44pt)
@@ -5907,7 +5908,7 @@
             ['seeked', 'play', 'pause'].forEach(function (type) { video.removeEventListener(type, updateLiveBtn); });
         });
         playbackRow.appendChild(liveBtn);
-        playbackRow.appendChild(qualityWrap);
+        if (toolbarEnabled) playbackRow.appendChild(qualityWrap);
 
         // Update the quality and live labels periodically. Store the timer on
         // the toolbar so it can be cleared when the toolbar is rebuilt (avoids
@@ -5937,7 +5938,7 @@
             setAudioOnlyStyles(next);
             updateAudioBtn();
         });
-        if (!IS_IOS) { playbackRow.appendChild(audioBtn); }
+        if (toolbarEnabled && !IS_IOS) { playbackRow.appendChild(audioBtn); }
 
         // Theater mode. The size button lives in YouTube's hidden control bar;
         // click it so YouTube keeps its own layout and remembered preference.
@@ -6153,7 +6154,7 @@
             sponsorBtn.setAttribute('aria-expanded', 'false');
         }
 
-        if (featureEnabled('sponsorBlock')) {
+        if (toolbarEnabled && featureEnabled('sponsorBlock')) {
         sponsorBtn.addEventListener('click', function (e) {
             e.stopPropagation();
             qualityMenu.style.display = 'none';

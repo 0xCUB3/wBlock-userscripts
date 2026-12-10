@@ -35,6 +35,18 @@ try {
       await off.evaluate('const __wblockTubeCleanerFeatures = { sponsorBlock: false };\n' + script);
       await off.waitForSelector('.wblock-tc-quality-button');
       assert.equal(await off.locator('.wblock-tc-sponsor-button').count(), 0, 'disabling SponsorBlock must remove its toolbar button (#1008)');
+      const noToolbar = await browser.newPage();
+      await noToolbar.route('**/*', route => route.request().isNavigationRequest()
+        ? route.fulfill({ contentType: 'text/html', body: fixture }) : route.abort());
+      await noToolbar.goto('https://fixture.test/watch?v=FIRSTVID001');
+      await noToolbar.evaluate('const __wblockTubeCleanerFeatures = { toolbar: false, sponsorBlock: true };\n' + script);
+      await noToolbar.waitForSelector('.wblock-tc-live-button', { state: 'attached' });
+      assert.equal(await noToolbar.locator('.wblock-tc-live-button').count(), 1, 'LIVE button stays present when Quality and Audio Toolbar is disabled');
+      assert.equal(await noToolbar.locator('.wblock-tc-theater-button').count(), 1, 'Theater button stays present when Quality and Audio Toolbar is disabled');
+      assert.equal(await noToolbar.locator('.wblock-tc-quality-button').count(), 0, 'Quality button is hidden when toolbar is disabled');
+      assert.equal(await noToolbar.locator('.wblock-tc-audio-button').count(), 0, 'Audio button is hidden when toolbar is disabled');
+      assert.equal(await noToolbar.locator('.wblock-tc-sponsor-button').count(), 0, 'SponsorBlock button is hidden when toolbar is disabled');
+      await noToolbar.close();
       assert.notEqual(await off.evaluate(() => {
         const error = document.createElement('div');
         error.className = 'ytp-error';
