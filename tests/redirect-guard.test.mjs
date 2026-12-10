@@ -191,6 +191,32 @@ try {
     console.log(`PASS: ${label}`);
     await context.close();
   }
+
+  // 4. Search-engine client-side outbound bounce pages (e.g. Brave Search
+  // /go/v1#<token> WASM decryptor) must not install redirect guard, while
+  // normal SERP pages remain protected.
+  {
+    const context = await browser.newContext();
+    await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: HTML }));
+    await context.addInitScript({ content: navShim });
+    await context.addInitScript({ content: source });
+    const page = await context.newPage();
+    for (const bounceUrl of [
+      'https://search.brave.com/go/v1#Ae7ihPi-Y-BxaxsHkAHRGvFJZRhd5AEir_JE2Ew5gNz9',
+      'https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbQ',
+      'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com',
+      'https://html.duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com',
+    ]) {
+      await page.goto(bounceUrl, { waitUntil: 'domcontentloaded' });
+      const installed = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
+      assert.equal(installed, false, `bounce page skipped: ${bounceUrl}`);
+    }
+    await page.goto('https://search.brave.com/search?q=wikipedia', { waitUntil: 'domcontentloaded' });
+    const serpInstalled = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
+    assert.equal(serpInstalled, true, 'Brave SERP itself remains protected');
+    console.log('PASS: search-engine outbound bounce pages skip redirect guard');
+    await context.close();
+  }
 } finally {
   await browser.close();
 }

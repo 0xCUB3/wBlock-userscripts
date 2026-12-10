@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cross-Site Redirect Protection
 // @namespace    com.skula.wblock
-// @version      0.1.2
+// @version      0.1.3
 // @description  Blocks unsolicited cross-site redirects on Safari 26.2+ while allowing normal clicks, same-site navigation, and per-site exceptions.
 // @description:ar  يحظر عمليات إعادة التوجيه غير المرغوب فيها بين المواقع على Safari 26.2 والأحدث مع السماح بالنقرات العادية والتنقل داخل الموقع نفسه والاستثناءات الخاصة بكل موقع.
 // @description:de  Blockiert unerwünschte websiteübergreifende Weiterleitungen ab Safari 26.2 und erlaubt gleichzeitig normale Klicks, Navigation innerhalb derselben Website sowie websitebezogene Ausnahmen.
@@ -24,6 +24,10 @@
 // @homepageURL  https://github.com/0xCUB3/wBlock-userscripts
 // @match        http://*/*
 // @match        https://*/*
+// @exclude      *://search.brave.com/go/*
+// @exclude      *://www.bing.com/ck/a*
+// @exclude      *://duckduckgo.com/l/*
+// @exclude      *://*.duckduckgo.com/l/*
 // @run-at       document-start
 // @grant        none
 // @downloadURL  https://raw.githubusercontent.com/0xCUB3/wBlock-userscripts/main/packages/redirect-guard/dist/redirect-guard.user.js
