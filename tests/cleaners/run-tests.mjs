@@ -2543,8 +2543,13 @@ for (const shape of ['ytm-video-preview', 'yt-thumbnail-view-model']) {
     const desc = Object.getOwnPropertyDescriptor(document, 'hidden');
     return { pass: !desc || typeof desc.get !== 'function', detail: `overridden=${!!(desc && desc.get)}` };
   });
-  await check(page, S, 'does not build the toolbar when it is off', () => {
-    return { pass: !document.querySelector('.wblock-tc-toolbar') };
+  await check(page, S, 'hides quality, audio, and SponsorBlock buttons while keeping LIVE and Theater when toolbar is off', () => {
+    const quality = document.querySelector('.wblock-tc-quality-button');
+    const audio = document.querySelector('.wblock-tc-audio-button');
+    const sponsor = document.querySelector('.wblock-tc-sponsor-button');
+    const live = document.querySelector('.wblock-tc-live-button');
+    const theater = document.querySelector('.wblock-tc-theater-button');
+    return { pass: !quality && !audio && !sponsor && !!live && !!theater };
   });
   await check(page, S, 'does not request SponsorBlock segments when it is off', () => {
     return { pass: (window.__wblockSponsorRequestCount || 0) === 0, detail: `requests=${window.__wblockSponsorRequestCount}` };
