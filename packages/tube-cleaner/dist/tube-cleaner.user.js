@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.94
+// @version      0.1.95
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -40,6 +40,7 @@
 
 (function () {
     'use strict';
+    var featureBridgeEl = typeof document !== 'undefined' ? document.currentScript : null;
 
     // Embed iframes are a poster and YouTube's own play button in a box the
     // host page sizes. Nativeizing them hides that chrome and leaves a blank
@@ -136,13 +137,12 @@
     // iOS pauses a playing video when the page hides unless the video is in
     // PiP. With Background Playback on, setupBackgroundResume plays it again
     // instead, and hide-time PiP only takes over once WebKit refuses that
-    // play(). With Background Playback off on iOS (or on macOS), hide-time
-    // PiP follows the Picture in Picture toggle directly.
+    // play(). Turning Automatic Picture in Picture off always disables it.
     var backgroundResumeRefused = false;
     function autoPiPAllowed() { return autoPiPEnabled && featureEnabled('pictureInPicture'); }
     function hidePiPAllowed() {
-        if (!IS_IOS) return autoPiPAllowed();
-        return featureEnabled('backgroundPlayback') ? backgroundResumeRefused : autoPiPAllowed();
+        if (!autoPiPAllowed()) return false;
+        return IS_IOS && featureEnabled('backgroundPlayback') ? backgroundResumeRefused : true;
     }
 
     // When to enter or leave PiP: a pure reducer shared with Player Cleaner,
@@ -207,9 +207,7 @@
     // Returns the cleanup. YouTube Music passes watchScroll false: its player
     // bar keeps playing while the page scrolls.
     function setupAutoPiP(video, watchScroll) {
-        // On iOS hide-time PiP can be needed later, once a background resume
-        // is refused.
-        if (!autoPiPAllowed() && !(IS_IOS && featureEnabled('backgroundPlayback'))) return function () {};
+        if (!autoPiPAllowed()) return function () {};
         video._wblockAutoPiPHooked = true;
         // iPhone can suspend a video before its hidden event is delivered, so
         // there focus loss enters while the page still owns the gesture.
@@ -267,6 +265,24 @@
             try { if (scrollObserver) scrollObserver.disconnect(); } catch (e) { /* ignore */ }
             (nativeVideoRemoveEventListener || video.removeEventListener).call(video, 'webkitpresentationmodechanged', onPresentationModeChange);
             video.removeEventListener('leavepictureinpicture', onLeavePictureInPicture);
+        };
+    }
+
+    var activeAutoPiP = null;
+    function syncActiveAutoPiP() {
+        if (!activeAutoPiP) return;
+        if (!autoPiPAllowed()) {
+            if (activeAutoPiP.cleanup) { activeAutoPiP.cleanup(); activeAutoPiP.cleanup = null; }
+        } else if (!activeAutoPiP.cleanup) {
+            activeAutoPiP.cleanup = setupAutoPiP(activeAutoPiP.video, activeAutoPiP.watchScroll);
+        }
+    }
+    function mountAutoPiP(video, watchScroll) {
+        var entry = { video: video, watchScroll: watchScroll, cleanup: autoPiPAllowed() ? setupAutoPiP(video, watchScroll) : null };
+        activeAutoPiP = entry;
+        return function () {
+            if (entry.cleanup) { entry.cleanup(); entry.cleanup = null; }
+            if (activeAutoPiP === entry) activeAutoPiP = null;
         };
     }
 
@@ -1812,7 +1828,7 @@
         document.addEventListener('touchcancel', onSeekCancel, true);
         // Audio-only song mode has no PiP support and continues through the
         // shadowed visibility state; music videos need PiP under lock.
-        var removeAutoPiP = setupAutoPiP(video, false);
+        var removeAutoPiP = mountAutoPiP(video, false);
         var removeResume = setupBackgroundResume(video);
         var removeRecovery = setupBackgroundRecovery(video, function () {
             if (musicAdShowing(player)) return;
@@ -2512,7 +2528,7 @@
         // iOS toolbar contains only a compact quality selector positioned above
         // Safari's native controls; playback remains owned by the video element.
         buildToolbar(player, video);
-        registerCleanup(setupAutoPiP(video, true));
+        registerCleanup(mountAutoPiP(video, true));
         registerCleanup(setupBackgroundResume(video));
         registerCleanup(setupBackgroundRecovery(video, function () {
             var request = video.play();
@@ -3648,6 +3664,20 @@
         return features;
     })();
     function featureEnabled(name) { return tubeCleanerFeatures[name] !== false; }
+
+    if (featureBridgeEl && typeof featureBridgeEl.addEventListener === 'function') {
+        featureBridgeEl.addEventListener('wblock-features-update', function (event) {
+            var incoming = event && event.detail;
+            if (typeof incoming === 'string') {
+                try { incoming = JSON.parse(incoming); } catch (e) { incoming = null; }
+            }
+            if (!incoming || typeof incoming !== 'object') return;
+            for (var key in tubeCleanerFeatures) {
+                if (typeof incoming[key] === 'boolean') tubeCleanerFeatures[key] = incoming[key];
+            }
+            syncActiveAutoPiP();
+        });
+    }
 
     function writeYouTubePlayerPref(key, value, ttlSeconds) {
         var now = Date.now();

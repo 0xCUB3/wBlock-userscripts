@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Player Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.66
+// @version      0.1.67
 // @description  Gives custom web players native controls, auto PiP, background playback, restored subtitle and chapter tracks, Now Playing metadata, and remembered playback preferences.
 // @description:de  Bietet Web-Playern native Steuerelemente, Auto-PiP, Hintergrundwiedergabe, wiederhergestellte Untertitel und Kapitel, Now-Playing-Metadaten und gespeicherte Wiedergabeeinstellungen.
 // @description:es  Añade a los reproductores web controles nativos, PiP automático, reproducción en segundo plano, subtítulos y capítulos restaurados, metadatos Now Playing y preferencias recordadas.
@@ -36,6 +36,7 @@
 
 (function () {
     'use strict';
+    var featureBridgeEl = typeof document !== 'undefined' ? document.currentScript : null;
 
     // ------------------------------------------------------------------
     // Player Cleaner
@@ -294,8 +295,25 @@
     // Auto Picture-in-Picture
     // ------------------------------------------------------------------
 
-    var autoPiPEnabled = features.autoPictureInPicture &&
-        attempt(function () { return localStorage.getItem(AUTO_PIP_KEY); }) !== '0';
+    var autoPiPEnabled = true;
+    function syncAutoPiPEnabled() {
+        autoPiPEnabled = features.autoPictureInPicture &&
+            attempt(function () { return localStorage.getItem(AUTO_PIP_KEY); }) !== '0';
+    }
+    syncAutoPiPEnabled();
+    if (featureBridgeEl && typeof featureBridgeEl.addEventListener === 'function') {
+        featureBridgeEl.addEventListener('wblock-features-update', function (event) {
+            var incoming = event && event.detail;
+            if (typeof incoming === 'string') {
+                try { incoming = JSON.parse(incoming); } catch (e) { incoming = null; }
+            }
+            if (!incoming || typeof incoming !== 'object') return;
+            for (var key in features) {
+                if (typeof incoming[key] === 'boolean') features[key] = incoming[key];
+            }
+            syncAutoPiPEnabled();
+        });
+    }
 
     function inPiP(video) {
         return document.pictureInPictureElement === video || video.webkitPresentationMode === 'picture-in-picture';
