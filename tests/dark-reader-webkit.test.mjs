@@ -43,6 +43,17 @@ const antiflashRecorder = `new MutationObserver(records => {
 
 const SETTLE_MS = 400;
 const scenarios = [
+  {
+    name: 'explicit site dark mode wins before CSS loads and can be overridden',
+    follows: false, colorScheme: 'light', page: 'color-mode',
+    expectEnabled: false, expectAntiflash: true,
+    async after(page) {
+      await page.evaluate(() => window.command());
+      await page.waitForFunction(() => window.DarkReader.isEnabled());
+      await page.evaluate(() => window.command());
+      await page.waitForFunction(() => !window.DarkReader.isEnabled());
+    }
+  },
   ...[false, true].flatMap(follows => [false, true].map(pureBlack => ({
     name: `${follows ? 'system' : 'forced'} ${pureBlack ? 'OLED' : 'default'} background`,
     follows, pureBlack, colorScheme: 'dark', page: 'light',
@@ -135,6 +146,11 @@ for (const scenario of scenarios) {
   try {
     await page.emulateMedia({colorScheme: scenario.colorScheme});
     await context.addInitScript(antiflashRecorder);
+    if (scenario.page === 'color-mode') await context.addInitScript(() => {
+      window.GM_registerMenuCommand = (_, callback) => { window.command = callback; };
+      window.GM_unregisterMenuCommand = () => { delete window.command; };
+      window.GM_setValue = window.GM_deleteValue = () => {};
+    });
     await context.addInitScript(atDocumentStart(flagPrefix(scenario.follows, scenario.pureBlack) + dist));
     await page.goto(fixture(scenario.page), {waitUntil: 'load'});
     await page.waitForFunction(() => window.DarkReader !== undefined);

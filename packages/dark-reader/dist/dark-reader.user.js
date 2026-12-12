@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dark Reader
 // @namespace    com.skula.wblock
-// @version      4.9.128-wblock.13
+// @version      4.9.128-wblock.14
 // @description  Makes websites dark by restyling their colors, from the Dark Reader project. Some sites may look off, since it doesn't include Dark Reader's site fixes.
 // @author       Dark Reader Ltd. and wBlock
 // @match        http://*/*
@@ -9,6 +9,11 @@
 // @run-at       document-start
 // @inject-into  content
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
 // @connect      *
 // @downloadURL  https://raw.githubusercontent.com/0xCUB3/wBlock-userscripts/main/packages/dark-reader/dist/dark-reader.user.js
 // @updateURL    https://raw.githubusercontent.com/0xCUB3/wBlock-userscripts/main/packages/dark-reader/dist/dark-reader.meta.js
@@ -203,13 +208,19 @@ const __wblockDarkReaderChrome={runtime:{}};/**
         return !!(rootTextColor && getSRGBLightness(rootTextColor.r, rootTextColor.g, rootTextColor.b) > 0.5);
     }
     function pageHasBuiltInDarkTheme() {
+        var root = document.documentElement;
+        // GitHub exposes the active mode separately from its saved light and dark themes.
+        var data = root.dataset;
+        if (data && (data.colorMode === 'dark' || (data.colorMode === 'auto'
+            && /^dark(?:_|$)/.test(data.darkTheme) && isSystemDarkModeEnabled()))) return true;
         var colorSchemeMeta = typeof document.querySelector === 'function'
             ? document.querySelector(COLOR_SCHEME_META_SELECTOR) : null;
         if (colorSchemeMeta) {
             var content = String(colorSchemeMeta.content || '');
-            return content === 'dark' || (content.indexOf('dark') !== -1 && isSystemDarkModeEnabled());
+            if (content.indexOf('dark') === -1) return false;
+            if (content === 'dark' || isSystemDarkModeEnabled()) return true;
+            // A mixed declaration still allows a site to select dark independently.
         }
-        var root = document.documentElement;
         var body = document.body;
         if ((root.classList && root.classList.contains('dark'))
             || (body && body.classList && body.classList.contains('dark'))
@@ -271,7 +282,7 @@ const __wblockDarkReaderChrome={runtime:{}};/**
             removeAntiflash();
             if (pageHasBuiltInDarkTheme()) onDetected();
         }
-        if (canCheckForStyle()) {
+        if (document.readyState === 'complete' || canCheckForStyle()) {
             check();
             return;
         }
@@ -279,12 +290,10 @@ const __wblockDarkReaderChrome={runtime:{}};/**
             if (canCheckForStyle()) check();
         });
         observer.observe(document.documentElement, {childList: true, subtree: true});
-        if (document.readyState !== 'complete') {
-            onReadyStateChange = function () {
-                if (document.readyState === 'complete') check();
-            };
-            document.addEventListener('readystatechange', onReadyStateChange);
-        }
+        onReadyStateChange = function () {
+            if (document.readyState === 'complete') check();
+        };
+        document.addEventListener('readystatechange', onReadyStateChange);
     }
 
     var api = window.DarkReader;
@@ -292,13 +301,16 @@ const __wblockDarkReaderChrome={runtime:{}};/**
     api.setFetchMethod(bridgeFetch);
     var followsSystemAppearance = typeof __wblockDarkReaderFollowsSystemAppearance === 'undefined'
         || __wblockDarkReaderFollowsSystemAppearance;
-    if (followsSystemAppearance && typeof api.auto === 'function') {
-        api.auto(themeOptions);
-    } else if (!followsSystemAppearance && typeof api.enable === 'function') {
-        api.enable(themeOptions);
-    } else {
-        return;
+    function applyTheme() {
+        if (followsSystemAppearance) api.auto(themeOptions);
+        else api.enable(themeOptions);
     }
+    function withdrawTheme() {
+        if (followsSystemAppearance) api.auto(false);
+        api.disable();
+    }
+    if (typeof api[followsSystemAppearance ? 'auto' : 'enable'] !== 'function') return;
+    applyTheme();
     if (typeof document === 'undefined' || typeof MutationObserver !== 'function'
         || typeof getComputedStyle !== 'function') return;
     if (!followsSystemAppearance
@@ -309,7 +321,24 @@ const __wblockDarkReaderChrome={runtime:{}};/**
         // OLED is for black backgrounds, so it keeps darkening a site's own
         // gray dark theme; detection still clears the anti-flash guard.
         if (pureBlack) return;
-        if (followsSystemAppearance && typeof api.auto === 'function') api.auto(false);
-        if (typeof api.disable === 'function') api.disable();
+        var key = typeof location !== 'undefined' && 'force:' + location.hostname;
+        var forced = key && typeof GM_getValue === 'function' && GM_getValue(key, false);
+        if (!forced) withdrawTheme();
+        if (!key || (window.top && window !== window.top) || typeof GM_registerMenuCommand !== 'function') return;
+        function register() {
+            var command = GM_registerMenuCommand(forced ? 'Use site dark theme' : 'Use Dark Reader on this site', function () {
+                forced = !forced;
+                if (forced) {
+                    GM_setValue(key, true);
+                    applyTheme();
+                } else {
+                    GM_deleteValue(key);
+                    withdrawTheme();
+                }
+                GM_unregisterMenuCommand(command);
+                register();
+            });
+        }
+        register();
     });
 })();

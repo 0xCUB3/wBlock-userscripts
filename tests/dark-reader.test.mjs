@@ -255,6 +255,35 @@ sampleDoc.elementFromPoint = () => sampleDoc.documentElement;
 const sampled = runAdapter(forcedFlag, sampleDoc, {innerWidth: 800, innerHeight: 800});
 if (sampled.disableCalls !== 1) throw new Error('light text on a transparent page was not treated as dark');
 
+// GitHub can declare its active mode before the theme stylesheet loads.
+const overrides = new Map();
+let command;
+function github(mode, systemDark = false, host = 'github.com') {
+  const doc = makeDocument({meta: mode === 'auto' ? null : {content: 'light dark'}});
+  doc.documentElement.dataset = {colorMode: mode, darkTheme: 'dark_dimmed'};
+  command = null;
+  const result = runAdapter(forcedFlag, doc, {
+    location: {hostname: host},
+    matchMedia: () => ({matches: systemDark}),
+    GM_getValue: key => overrides.get(key),
+    GM_setValue: (key, value) => overrides.set(key, value),
+    GM_deleteValue: key => overrides.delete(key),
+    GM_registerMenuCommand: (caption, click) => { command = {caption, click}; return 1; },
+    GM_unregisterMenuCommand: () => { command = null; }
+  });
+  return result;
+}
+if (github('auto', false).disableCalls || github('light').disableCalls) throw new Error('inactive dark theme');
+if (!github('auto', true).disableCalls) throw new Error('active dark palette missed');
+const native = github('dark');
+if (native.disableCalls !== 1) throw new Error('explicit GitHub dark mode missed on a light system');
+command.click();
+if (native.enableCalls !== 2 || github('dark').disableCalls) throw new Error('site override lost');
+if (!github('dark', false, 'other.test').disableCalls) throw new Error('override leaked across hosts');
+const overridden = github('dark');
+command.click();
+if (!overridden.disableCalls || overrides.size || !github('dark').disableCalls) throw new Error('restore detection failed');
+
 // 13. GM_xmlhttpRequest bridge still translates responses.
 const response = await automatic.fetchMethod('https://example.invalid');
 if (await response.text() !== 'ok' || response.status !== 201 || response.headers.get('X-Test') !== 'yes') throw new Error('bridge response mismatch');
