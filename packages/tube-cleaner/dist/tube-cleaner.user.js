@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.95
+// @version      0.1.96
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -1064,15 +1064,23 @@
         var inEntryGuard = input.pres !== 'inline' && input.t <= enteredAt + params.guard;
         var wantOn = !state.syncedEnabled;
         var spuriousEntry = input.op === 'toggle' && wantOn && !input.showing && inEntryGuard;
-        var enable = (input.op === 'select' && input.showing) ||
+        var startPendingOff = input.op === 'sync' && !input.showing && state.syncedEnabled && input.probeOff && input.pres === 'inline';
+        var keepPendingOff = state.pendingOff && !input.showing &&
+            (input.op === 'presentation' || (input.op === 'sync' && (input.probeOff || input.pres !== 'inline')));
+        var pendingOff = startPendingOff || keepPendingOff;
+        var restore = input.op === 'probe' && state.pendingOff && !input.showing;
+        var enable = restore ||
+            (input.op === 'select' && input.showing) ||
             (input.op === 'toggle' && !spuriousEntry && wantOn && !input.showing);
         var disable = (input.op === 'select' && !input.showing) ||
             (input.op === 'toggle' && !spuriousEntry && !wantOn && input.showing);
-        var syncedEnabled = input.op === 'sync' || input.op === 'select' ? !!input.showing :
+        var syncedEnabled = pendingOff || restore ? true :
+            input.op === 'sync' || input.op === 'select' ? !!input.showing :
             input.op === 'toggle' ? (spuriousEntry ? false : wantOn) :
             state.syncedEnabled;
         return {
             syncedEnabled: syncedEnabled,
+            pendingOff: pendingOff,
             lastPres: input.pres,
             enteredAt: enteredAt,
             enable: enable,
@@ -1082,7 +1090,16 @@
     // @gdp-end
 
     var MEDIA_SESSION_CAPTION = { guard: 500 };
-    var mediaSessionCaptionState = { syncedEnabled: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
+    var CAPTION_OFF_PROBE_MS = 150;
+    var mediaSessionCaptionState = { syncedEnabled: false, pendingOff: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
+    var captionOffProbeTimer = null;
+
+    function clearCaptionOffProbe() {
+        if (captionOffProbeTimer !== null) {
+            clearTimeout(captionOffProbeTimer);
+            captionOffProbeTimer = null;
+        }
+    }
 
     function captionPresentationMode(video) {
         var pm = video && video.webkitPresentationMode;
@@ -1091,17 +1108,46 @@
         return videoInNativeFullscreen(video) ? 'fullscreen' : (isPiPActive(video) ? 'pip' : 'inline');
     }
 
-    function stepMediaSessionCaptions(op, showing, video) {
+    function stepMediaSessionCaptions(op, showing, video, probeOff) {
         mediaSessionCaptionState = mediaSessionCaptionStep(MEDIA_SESSION_CAPTION, mediaSessionCaptionState, {
             op: op,
             showing: !!showing,
             pres: captionPresentationMode(video),
-            t: Math.round(performance.now())
+            t: Math.round(performance.now()),
+            probeOff: !!probeOff
         });
         return mediaSessionCaptionState;
     }
 
-    function syncMediaSessionCaptions(video) {
+    // On iOS 26+ (pre-WebKit 762e22b2), tapping "On" in the inline Subtitles
+    // menu while captions are already On disables every <track> without
+    // changing MACaptionAppearance from AlwaysOn, leaving inline showing "Off"
+    // while fullscreen stays "On" (#11). Holding captionsEnabled=true briefly
+    // lets WebKit's MediaSession::captionPreferencesChanged fire togglecaptions
+    // (~20ms) on a real inline "Off"; silence past the probe window proves
+    // AlwaysOn stayed set and restores the wiped track.
+    function scheduleCaptionOffProbe(video) {
+        if (captionOffProbeTimer !== null) return;
+        captionOffProbeTimer = setTimeout(function () {
+            captionOffProbeTimer = null;
+            if (!activeVideo || activeVideo !== video || !featureEnabled('captions')) return;
+            var pool = activeSubtitlePool(video);
+            var showing = pool.filter(function (t) { return t.mode === 'showing'; })[0];
+            var decision = stepMediaSessionCaptions('probe', !!showing, video, false);
+            if (decision.enable) {
+                var restore = video._wblockLastSubtitleTrack && pool.indexOf(video._wblockLastSubtitleTrack) !== -1
+                    ? video._wblockLastSubtitleTrack
+                    : preferredSubtitleTrack(pool);
+                if (restore) {
+                    try { restore.mode = 'showing'; } catch (e) {}
+                    if (typeof video._wblockHydrateSubtitles === 'function') video._wblockHydrateSubtitles();
+                }
+            }
+            syncMediaSessionCaptions(video, true);
+        }, CAPTION_OFF_PROBE_MS);
+    }
+
+    function syncMediaSessionCaptions(video, skipProbe) {
         var session = navigator.mediaSession;
         if (!video || video !== activeVideo || !featureEnabled('captions') || !session || !('captionTracks' in session)) return;
         guardMediaSessionCaptions();
@@ -1110,10 +1156,12 @@
             withCaptionWrite(function () {
                 setHandler.call(session, 'togglecaptions', function () {
                     if (!activeVideo) return;
+                    clearCaptionOffProbe();
+                    activeVideo._wblockScriptCaptionOn = false;
                     var pool = activeSubtitlePool(activeVideo);
                     if (!pool.length) return;
                     var showing = pool.filter(function (t) { return t.mode === 'showing'; })[0];
-                    var decision = stepMediaSessionCaptions('toggle', !!showing, activeVideo);
+                    var decision = stepMediaSessionCaptions('toggle', !!showing, activeVideo, false);
                     if (decision.enable) {
                         var pick = activeVideo._wblockLastSubtitleTrack && pool.indexOf(activeVideo._wblockLastSubtitleTrack) !== -1
                             ? activeVideo._wblockLastSubtitleTrack
@@ -1131,14 +1179,16 @@
                     if (decision.syncedEnabled && typeof activeVideo._wblockHydrateSubtitles === 'function') {
                         activeVideo._wblockHydrateSubtitles();
                     }
-                    syncMediaSessionCaptions(activeVideo);
+                    syncMediaSessionCaptions(activeVideo, true);
                 });
                 setHandler.call(session, 'selectcaptiontrack', function (details) {
                     if (!activeVideo) return;
+                    clearCaptionOffProbe();
+                    activeVideo._wblockScriptCaptionOn = false;
                     var pool = activeSubtitlePool(activeVideo);
                     var idx = details && typeof details.trackIndex === 'number' ? details.trackIndex : -1;
                     var valid = idx >= 0 && idx < pool.length;
-                    stepMediaSessionCaptions('select', valid, activeVideo);
+                    stepMediaSessionCaptions('select', valid, activeVideo, false);
                     pool.forEach(function (t, i) {
                         var mode = i === idx ? 'showing' : 'disabled';
                         if (t.mode !== mode) try { t.mode = mode; } catch (e) {}
@@ -1147,14 +1197,29 @@
                         activeVideo._wblockLastSubtitleTrack = pool[idx];
                         if (typeof activeVideo._wblockHydrateSubtitles === 'function') activeVideo._wblockHydrateSubtitles();
                     }
-                    syncMediaSessionCaptions(activeVideo);
+                    syncMediaSessionCaptions(activeVideo, true);
                 });
                 mediaSessionCaptionHandlersBound = true;
             });
         }
         var tracks = activeSubtitlePool(video);
-        var enabled = tracks.some(function (t) { return t.mode === 'showing'; });
-        stepMediaSessionCaptions('sync', enabled, video);
+        var showingTrack = tracks.filter(function (t) { return t.mode === 'showing'; })[0] || null;
+        var enabled = !!showingTrack;
+        if (showingTrack) {
+            if (!skipProbe && (!mediaSessionCaptionState.syncedEnabled || showingTrack !== video._wblockLastSubtitleTrack)) {
+                video._wblockScriptCaptionOn = false;
+            }
+            video._wblockLastSubtitleTrack = showingTrack;
+        }
+        var canProbeOff = IS_IOS && !skipProbe && !video._wblockScriptCaptionOn &&
+            !!(video._wblockLastSubtitleTrack && tracks.indexOf(video._wblockLastSubtitleTrack) !== -1);
+        var decision = stepMediaSessionCaptions('sync', enabled, video, canProbeOff);
+        if (decision.pendingOff) {
+            scheduleCaptionOffProbe(video);
+            return;
+        }
+        clearCaptionOffProbe();
+        if (!enabled) video._wblockScriptCaptionOn = false;
         withCaptionWrite(function () {
             session.captionTracks = tracks.map(function (t) { return { label: t.label, language: t.language, enabled: t.mode === 'showing' }; });
             session.captionsEnabled = enabled;
@@ -1162,7 +1227,8 @@
     }
 
     function clearMediaSessionCaptions() {
-        mediaSessionCaptionState = { syncedEnabled: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
+        clearCaptionOffProbe();
+        mediaSessionCaptionState = { syncedEnabled: false, pendingOff: false, lastPres: 'inline', enteredAt: 0, enable: false, disable: false };
         var session = navigator.mediaSession;
         if (mediaSessionCaptionHandlersBound) {
             mediaSessionCaptionHandlersBound = false;
@@ -4649,6 +4715,8 @@
         var pipPumpRestorePending = false;
         var pipPumpRestoreTimer = null;
         var pipPumpInterval = null;
+        var resyncRestorePending = false;
+        var resyncRestoreTimer = null;
         function restoreTrackMode(track) {
             if (!pipPumpRestorePending) return;
             pipPumpRestorePending = false;
@@ -4657,6 +4725,7 @@
             try { if (track.mode === 'hidden') track.mode = 'showing'; } catch (e) { /* ignore */ }
             // Force the layout that WebKit's PiP caption image is painted from.
             try { void video.offsetWidth; } catch (e) { /* ignore */ }
+            syncMediaSessionCaptions(video);
         }
         function cycleTrackMode(track) {
             if (pipPumpRestorePending) return;
@@ -4748,7 +4817,7 @@
             enforceSingleSubtitleTrack();
             if (showingBefore.length) video._wblockLastSubtitleTrack = showingBefore[0];
             hydrateActiveTracks();
-            syncMediaSessionCaptions(video);
+            if (!pipPumpRestorePending && !resyncRestorePending) syncMediaSessionCaptions(video);
         }
         function activeCueSignature(track, time) {
             var cues = track.cues;
@@ -4792,13 +4861,21 @@
         function resyncSubtitleSelection() {
             var showing = activeSubtitlePool(video).filter(function (t) { return t.mode === 'showing'; })[0];
             if (!showing || cancelled) return;
+            resyncRestorePending = true;
             try { showing.mode = 'hidden'; } catch (e) {}
-            setTimeout(function () { try { if (!cancelled && showing.mode === 'hidden') showing.mode = 'showing'; } catch (e) {} }, 0);
+            if (resyncRestoreTimer !== null) clearTimeout(resyncRestoreTimer);
+            resyncRestoreTimer = setTimeout(function () {
+                resyncRestoreTimer = null;
+                resyncRestorePending = false;
+                if (cancelled) return;
+                try { if (showing.mode === 'hidden') showing.mode = 'showing'; } catch (e) {}
+                syncMediaSessionCaptions(video);
+            }, 0);
         }
         function onFullscreenSubtitles(event) {
             disableForeignSubtitles(false);
             hydrateActiveTracks();
-            stepMediaSessionCaptions('presentation', activeSubtitlePool(video).some(function (t) { return t.mode === 'showing'; }), video);
+            stepMediaSessionCaptions('presentation', activeSubtitlePool(video).some(function (t) { return t.mode === 'showing'; }), video, false);
             if (event && event.type === 'webkitbeginfullscreen' && pumpedWhileHidden) {
                 pumpedWhileHidden = false;
                 resyncSubtitleSelection();
@@ -4828,8 +4905,9 @@
             clearMediaSessionCaptions();
             if (pipPumpInterval !== null) clearInterval(pipPumpInterval);
             if (pipPumpRestoreTimer !== null) clearTimeout(pipPumpRestoreTimer);
-            pipPumpInterval = pipPumpRestoreTimer = null;
-            pipPumpRestorePending = false;
+            if (resyncRestoreTimer !== null) clearTimeout(resyncRestoreTimer);
+            pipPumpInterval = pipPumpRestoreTimer = resyncRestoreTimer = null;
+            pipPumpRestorePending = resyncRestorePending = false;
             if (controller) controller.abort();
             elements.forEach(detachTrackElement);
             blobUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
@@ -6817,12 +6895,13 @@
         var showing = tracks.filter(function (t) { return t.mode === 'showing'; })[0];
         var pick = showing ? null : (video._wblockLastSubtitleTrack && tracks.indexOf(video._wblockLastSubtitleTrack) !== -1 ? video._wblockLastSubtitleTrack : preferredSubtitleTrack(tracks));
         if (showing) video._wblockLastSubtitleTrack = showing;
+        video._wblockScriptCaptionOn = !!pick;
         tracks.forEach(function (t) {
             var mode = t === pick ? 'showing' : 'disabled';
             if (t.mode !== mode) try { t.mode = mode; } catch (e) {}
         });
         if (pick && typeof video._wblockHydrateSubtitles === 'function') video._wblockHydrateSubtitles();
-        syncMediaSessionCaptions(video);
+        syncMediaSessionCaptions(video, true);
         return true;
     }
 

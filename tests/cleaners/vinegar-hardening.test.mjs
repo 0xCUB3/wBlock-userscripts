@@ -893,6 +893,97 @@ try {
     console.log('PASS Tube Cleaner #11 lazy delayed-fetch off/reselect cue loading and foreign DOM track transfer');
     await context.close();
   }
+
+  // ------------------------------------------------------------------
+  // 5. Tube Cleaner (iPhone #11): inline "On" while already On disables
+  //    every track without changing MACaptionAppearance from AlwaysOn.
+  //    Holding captionsEnabled=true lets real inline "Off" confirm via
+  //    togglecaptions (~20ms), while silence past the probe window
+  //    restores the wiped track so inline and fullscreen stay synced.
+  // ------------------------------------------------------------------
+  {
+    const context = await browser.newContext(devices['iPhone 13']);
+    await context.addInitScript(`
+      ${captionSessionPrelude}
+      ${foreignCaptionPrelude}
+    ` + '\n' + tubeScript);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(tubeFixture);
+    await page.waitForSelector('.wblock-tc-native');
+    await page.waitForFunction(() => document.querySelectorAll('track[data-wblock-native-subtitle]').length === 2);
+
+    const iosCaptionRes = await page.evaluate(async () => {
+      const video = document.querySelector('#movie_player video');
+      const trackEls = Array.from(video.querySelectorAll('track[data-wblock-native-subtitle]'));
+
+      // Start with subtitles On via native menu (AlwaysOn)
+      trackEls[0].track.mode = 'showing';
+      await new Promise(r => setTimeout(r, 30));
+
+      // 1. WebKit inline-On bug: all tracks disabled, NO togglecaptions fires.
+      trackEls[0].track.mode = 'disabled';
+      await new Promise(r => setTimeout(r, 30));
+      const duringProbe = {
+        mode: trackEls[0].track.mode,
+        msEnabled: window.__msState.captionsEnabled,
+      };
+      await new Promise(r => setTimeout(r, 170));
+      const afterProbeRestore = {
+        mode: trackEls[0].track.mode,
+        msEnabled: window.__msState.captionsEnabled,
+      };
+
+      // 2. Real inline-Off: all tracks disabled, then togglecaptions fires ~20ms later.
+      trackEls[0].track.mode = 'disabled';
+      await new Promise(r => setTimeout(r, 25));
+      const heldBeforeToggle = window.__msState.captionsEnabled;
+      window.__msState.handlers.togglecaptions();
+      await new Promise(r => setTimeout(r, 180));
+      const afterConfirmedOff = {
+        mode: trackEls[0].track.mode,
+        msEnabled: window.__msState.captionsEnabled,
+      };
+
+      // 3. C shortcut turns captions on (without changing MACaptionAppearance);
+      //    a subsequent inline Off (with no togglecaptions) must stay off.
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+      await new Promise(r => setTimeout(r, 30));
+      const afterHotkeyOn = {
+        mode: trackEls[0].track.mode,
+        msEnabled: window.__msState.captionsEnabled,
+      };
+      trackEls[0].track.mode = 'disabled';
+      await new Promise(r => setTimeout(r, 200));
+      const afterOffFromHotkey = {
+        mode: trackEls[0].track.mode,
+        msEnabled: window.__msState.captionsEnabled,
+      };
+
+      return {
+        duringProbe,
+        afterProbeRestore,
+        heldBeforeToggle,
+        afterConfirmedOff,
+        afterHotkeyOn,
+        afterOffFromHotkey,
+      };
+    });
+
+    assert.equal(iosCaptionRes.duringProbe.msEnabled, true, 'holds MediaSession.captionsEnabled=true during inline-off probe');
+    assert.equal(iosCaptionRes.afterProbeRestore.mode, 'showing', 'restores showing track when no togglecaptions confirms Off (WebKit inline-On bug)');
+    assert.equal(iosCaptionRes.afterProbeRestore.msEnabled, true, 'keeps MediaSession.captionsEnabled=true after probe restore');
+    assert.equal(iosCaptionRes.heldBeforeToggle, true, 'keeps captionsEnabled=true long enough for MediaSession::captionPreferencesChanged to fire togglecaptions');
+    assert.equal(iosCaptionRes.afterConfirmedOff.mode, 'disabled', 'stays disabled when togglecaptions confirms real inline Off');
+    assert.equal(iosCaptionRes.afterConfirmedOff.msEnabled, false, 'commits MediaSession.captionsEnabled=false after togglecaptions confirms Off');
+    assert.equal(iosCaptionRes.afterHotkeyOn.mode, 'showing', 'C hotkey turns captions on');
+    assert.equal(iosCaptionRes.afterOffFromHotkey.mode, 'disabled', 'does not restore script-enabled captions when turned off inline without togglecaptions');
+    assert.equal(iosCaptionRes.afterOffFromHotkey.msEnabled, false, 'commits captionsEnabled=false after disabling script-enabled captions');
+    assert.deepEqual(errors, []);
+    console.log('PASS Tube Cleaner #11 iOS inline-On desync recovery vs real inline-Off confirmation');
+    await context.close();
+  }
 } finally {
   await browser.close();
 }
