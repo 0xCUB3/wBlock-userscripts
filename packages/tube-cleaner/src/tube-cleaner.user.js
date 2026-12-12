@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.96
+// @version      0.1.97
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -691,9 +691,8 @@
 
     // Opt-in (#884): hide Shorts shelves, feed tiles, and navigation entries.
     // A separate sheet so /shorts pages, which suspend the player sheet, still
-    // keep Shorts out of the sidebar and tab bar. Tag and attribute hooks were
-    // taken from live desktop and mobile YouTube; none depend on the UI language
-    // except the "Shorts" titles, which YouTube does not translate.
+    // keep Shorts out of the sidebar and tab bar. The full guide can omit
+    // href, so match the Shorts icon there as well as the link and brand.
     var HIDE_SHORTS_CSS = [
         'ytd-reel-shelf-renderer', 'ytm-reel-shelf-renderer', 'ytd-rich-shelf-renderer[is-shorts]',
         'grid-shelf-view-model:has(ytm-shorts-lockup-view-model)',
@@ -702,9 +701,27 @@
         'ytm-shorts-lockup-view-model-v2', 'ytm-shorts-lockup-view-model',
         'ytd-video-renderer:has(a[href^="/shorts/"])', 'ytd-grid-video-renderer:has(a[href^="/shorts/"])',
         'ytm-video-with-context-renderer:has(a[href^="/shorts/"])', 'ytm-compact-video-renderer:has(a[href^="/shorts/"])',
-        'ytd-guide-entry-renderer:has(a[title="Shorts"])', 'ytd-mini-guide-entry-renderer[aria-label="Shorts"]',
-        'ytm-pivot-bar-item-renderer:has(.pivot-shorts)', 'yt-tab-shape[tab-title="Shorts"]'
+        ':is(ytd-guide-entry-renderer,ytd-mini-guide-entry-renderer):has(a:is([href="/shorts"],[href^="/shorts/"],[title="Shorts"],[title="YouTube Shorts"]),yt-icon path[d^="m13.467 1.19-8 4.7"])',
+        'ytd-mini-guide-entry-renderer:is([aria-label="Shorts"],[aria-label="YouTube Shorts"])',
+        'ytm-pivot-bar-item-renderer:has(.pivot-shorts)',
+        'yt-tab-shape:is([tab-identifier="shorts" i],[tab-title="Shorts"],[tab-title="YouTube Shorts"])'
     ].join(',') + ' { display: none !important; }';
+
+    // Channel tabs have no href. Learn the localized title from the Shorts
+    // endpoint so the rule also matches tabs rendered after navigation.
+    function updateShortsTab() {
+        var sheet = document.getElementById(STYLE_ID + '-shorts');
+        if (!sheet) return;
+        var data = document.querySelector('ytd-browse:not([hidden])')?.data || window.ytInitialData;
+        var tabs = data?.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
+        var tab = tabs.find(function (item) {
+            var url = item.tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url;
+            return url && /\/shorts\/?(?:[?#]|$)/.test(url);
+        })?.tabRenderer;
+        var css = HIDE_SHORTS_CSS;
+        if (tab?.title) css += ' yt-tab-shape[tab-title="' + window.CSS.escape(tab.title) + '"] { display: none !important; }';
+        if (sheet.textContent !== css) sheet.textContent = css;
+    }
 
     // Opt-in: hide YouTube's Ambient Mode / cinematic lighting glow on desktop
     // and mobile watch pages without removing the nodes (mobile CSS relies on
@@ -735,6 +752,7 @@
             shorts.id = STYLE_ID + '-shorts';
             shorts.textContent = HIDE_SHORTS_CSS;
             root.appendChild(shorts);
+            updateShortsTab();
         }
         if (!IS_YOUTUBE_MUSIC && featureEnabled('disableAmbientMode')) {
             var ambient = document.createElement('style');
@@ -7140,6 +7158,11 @@
         }
         installEarlyVideoGuards();
         observeDocumentForPlayer();
+        if (featureEnabled('hideShorts')) {
+            ['DOMContentLoaded', 'yt-page-data-updated', 'yt-navigate-finish'].forEach(function (event) {
+                document.addEventListener(event, updateShortsTab, true);
+            });
+        }
         injectStyles();
         lastUrl = location.href;
         watchNavigation();
