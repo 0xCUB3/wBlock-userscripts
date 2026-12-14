@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.97
+// @version      0.1.98
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -438,10 +438,9 @@
         // Storyboard scrubbing preview
         '.ytp-storyboard-framepreview,',
         '.ytp-tooltip,',
-        // Ad overlays
-        '.ytp-ad-module,',
-        '.video-ads,',
-        '#player-ads,',
+        // Ad overlays (never hide #player-ads, .video-ads, or .ytp-ad-module:
+        // YouTube probes those containers as anti-adblock bait and uBO, AdGuard,
+        // and EasyList explicitly exempt them; wBlock #1267).
         '.ytp-ad-overlay-container,',
         '.ytp-ad-overlay-slot,',
         '.ytp-ad-image-overlay,',
@@ -598,8 +597,6 @@
         '.wblock-tc-native .ytp-gradient-bottom,',
         '.wblock-tc-native .ytp-title,',
         '.wblock-tc-native .ytp-large-play-button,',
-        '.wblock-tc-native .ytp-ad-module,',
-        '.wblock-tc-native .video-ads,',
         '.wblock-tc-native .ytp-ad-overlay-container,',
         '.wblock-tc-native .ytp-ce-element,',
         '.wblock-tc-native .ytp-cards-teaser,',

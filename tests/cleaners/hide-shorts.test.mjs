@@ -16,11 +16,17 @@ try {
       <ytd-guide-entry-renderer id="other"><a href="/@shorts" title="My Shorts"></a></ytd-guide-entry-renderer>
       <ytd-browse><yt-tab-shape id="short" tab-title="YouTube Shorts"></yt-tab-shape>
       <yt-tab-shape id="videos" tab-title="Відео"></yt-tab-shape></ytd-browse>
+      <div id="player-ads"></div>
+      <div id="movie_player" class="wblock-tc-native"><div id="ad-module" class="video-ads ytp-ad-module"><div id="ad-overlay" class="ytp-ad-overlay-container"></div></div></div>
     `}));
     await page.addInitScript({content: 'const __wblockTubeCleanerFeatures = {hideShorts:' + hideShorts + '};\n' + source});
     await page.goto('https://www.youtube.com/@example/videos');
+    const baitHidden = await page.evaluate(() => ['player-ads', 'ad-module']
+      .filter(id => getComputedStyle(document.getElementById(id)).display === 'none'));
+    assert.deepEqual(baitHidden, [], 'YouTube anti-adblock bait containers must stay un-hidden (#1267)');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('ad-overlay')).display), 'none', 'ad overlay child stays hidden');
     const hidden = () => page.evaluate(() => [...document.querySelectorAll('body [id]')]
-      .filter(el => getComputedStyle(el).display === 'none').map(el => el.id));
+      .filter(el => el.id !== 'ad-overlay' && getComputedStyle(el).display === 'none').map(el => el.id));
     const expected = hideShorts ? ['guide', 'mini', 'short'] : [];
     assert.deepEqual(await hidden(), expected, 'Ukrainian navigation');
     await page.evaluate(() => {
