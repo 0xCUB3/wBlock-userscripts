@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { webkit, devices } from 'playwright';
 
 const source = readFileSync(new URL('../../packages/tube-cleaner/dist/tube-cleaner.user.js', import.meta.url), 'utf8');
+const playerCleanerSource = readFileSync(new URL('../../packages/player-cleaner/dist/player-cleaner.user.js', import.meta.url), 'utf8');
 const browser = await webkit.launch();
 try {
   for (const device of [null, devices['iPhone 13']]) {
@@ -164,6 +165,77 @@ try {
     });
     assert.deepEqual(live, { initial: 1, afterOff: 0, afterOn: 1 }, 'desktop live feature toggle updates auto-PiP without reload');
     console.log('PASS desktop live feature toggle updates auto-PiP without reload');
+    await context.close();
+  }
+
+  // Tube Cleaner hides the inline ::-webkit-media-text-track-container during PiP
+  // via transform (which WebKit's TextTrackRepresentation ignores via AppliedTransform)
+  // even when Automatic Picture in Picture is disabled (#21).
+  {
+    const context = await browser.newContext(devices['iPhone 13']);
+    await context.route('**/*', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><div id="movie_player" class="html5-video-player"><div class="html5-video-container"><video playsinline></video></div></div>'
+    }));
+    await context.addInitScript(() => {
+      window.__wblockTubeCleanerFeatures = { pictureInPicture: false };
+      HTMLElement.prototype.getOption = () => [];
+      HTMLElement.prototype.isSubtitlesOn = () => false;
+      HTMLElement.prototype.setOption = () => {};
+      HTMLElement.prototype.loadModule = () => {};
+    });
+    await context.addInitScript({ content: source });
+    const page = await context.newPage();
+    await page.goto('https://m.youtube.com/watch?v=pipsubs');
+    await page.waitForFunction(() => document.querySelector('#movie_player.wblock-tc-native video'));
+    const tc = await page.evaluate(() => {
+      const video = document.querySelector('#movie_player video');
+      const css = document.getElementById('wblock-tc-style')?.textContent || '';
+      const before = video.classList.contains('wblock-tc-pip');
+      Object.defineProperty(video, 'webkitPresentationMode', { configurable: true, writable: true, value: 'picture-in-picture' });
+      video.dispatchEvent(new Event('webkitpresentationmodechanged'));
+      const during = video.classList.contains('wblock-tc-pip');
+      video.webkitPresentationMode = 'inline';
+      video.dispatchEvent(new Event('webkitpresentationmodechanged'));
+      const after = video.classList.contains('wblock-tc-pip');
+      return {
+        hasRule: /video\.wblock-tc-pip::-webkit-media-text-track-container\s*\{\s*transform:\s*translateY\(-99999px\)\s*!important;?\s*\}/.test(css),
+        before, during, after
+      };
+    });
+    assert.deepEqual(tc, { hasRule: true, before: false, during: true, after: false }, 'Tube Cleaner toggles wblock-tc-pip for inline subtitle hiding in PiP');
+    console.log('PASS Tube Cleaner hides inline text-track container during PiP');
+    await context.close();
+  }
+
+  // Player Cleaner mirrors the same PiP inline subtitle hiding attribute (#21).
+  {
+    const context = await browser.newContext(devices['iPhone 13']);
+    await context.route('**/*', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><div class="video-js" style="position:relative;width:360px;height:200px"><video playsinline src="https://example.com/v.mp4" style="width:360px;height:200px"></video></div>'
+    }));
+    await context.addInitScript({ content: playerCleanerSource });
+    const page = await context.newPage();
+    await page.goto('https://example.com/watch');
+    await page.waitForFunction(() => document.querySelector('video[data-wblock-player-cleaner="1"]'));
+    const pc = await page.evaluate(() => {
+      const video = document.querySelector('video');
+      const css = document.getElementById('wblock-pc-hide')?.textContent || '';
+      const before = video.hasAttribute('data-wblock-pc-pip');
+      Object.defineProperty(video, 'webkitPresentationMode', { configurable: true, writable: true, value: 'picture-in-picture' });
+      video.dispatchEvent(new Event('webkitpresentationmodechanged'));
+      const during = video.hasAttribute('data-wblock-pc-pip');
+      video.webkitPresentationMode = 'inline';
+      video.dispatchEvent(new Event('webkitpresentationmodechanged'));
+      const after = video.hasAttribute('data-wblock-pc-pip');
+      return {
+        hasRule: /video\[data-wblock-pc-pip\]::-webkit-media-text-track-container\{transform:translateY\(-99999px\)!important\}/.test(css),
+        before, during, after
+      };
+    });
+    assert.deepEqual(pc, { hasRule: true, before: false, during: true, after: false }, 'Player Cleaner toggles data-wblock-pc-pip for inline subtitle hiding in PiP');
+    console.log('PASS Player Cleaner hides inline text-track container during PiP');
     await context.close();
   }
 } finally {

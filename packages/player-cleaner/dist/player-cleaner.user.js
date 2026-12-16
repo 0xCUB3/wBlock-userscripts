@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Player Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.68
+// @version      0.1.69
 // @description  Gives custom web players native controls, auto PiP, background playback, restored subtitle and chapter tracks, Now Playing metadata, and remembered playback preferences.
 // @description:de  Bietet Web-Playern native Steuerelemente, Auto-PiP, Hintergrundwiedergabe, wiederhergestellte Untertitel und Kapitel, Now-Playing-Metadaten und gespeicherte Wiedergabeeinstellungen.
 // @description:es  Añade a los reproductores web controles nativos, PiP automático, reproducción en segundo plano, subtítulos y capítulos restaurados, metadatos Now Playing y preferencias recordadas.
@@ -63,6 +63,7 @@
 
     var ATTR_DONE = 'data-wblock-player-cleaner';
     var HIDDEN_ATTR = 'data-wblock-pc-hidden';
+    var PIP_ATTR = 'data-wblock-pc-pip';
     var PREFERENCES_KEY = 'wblock.playerCleaner.preferences';
     var RESUME_KEY = 'wblock.playerCleaner.resume';
     var AUTO_PIP_KEY = 'wblock.playerCleaner.autoPiP';
@@ -1468,6 +1469,7 @@
         '::-webkit-media-controls-play-button'
     ];
     var HIDE_STYLE_CSS = '[' + HIDDEN_ATTR + ']{display:none!important;visibility:hidden!important;pointer-events:none!important}' +
+        'video[' + PIP_ATTR + ']::-webkit-media-text-track-container{transform:translateY(-99999px)!important}' +
         NATIVE_CONTROL_PSEUDOS.map(function (pseudo) {
             return 'video[' + ATTR_DONE + ']:not(#_):not(#_)' + pseudo +
                 '{display:revert!important;visibility:revert!important;opacity:revert!important;justify-content:revert!important}';
@@ -1874,6 +1876,13 @@
         enhanced.push(video);
         video.setAttribute(ATTR_DONE, '1');
         if (container.setAttribute) { container.setAttribute(ATTR_DONE, '1'); }
+        function syncPiPAttr() {
+            if (inPiP(video)) video.setAttribute(PIP_ATTR, '1');
+            else video.removeAttribute(PIP_ATTR);
+        }
+        syncPiPAttr();
+        listen(video, video, ['webkitpresentationmodechanged', 'enterpictureinpicture', 'leavepictureinpicture'], syncPiPAttr);
+        onCleanup(video, function () { video.removeAttribute(PIP_ATTR); });
         enableBackgroundPlayback();
         enableNativeControls(video);
         setupPauseHold(video);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.98
+// @version      0.1.99
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -606,6 +606,8 @@
         '.wblock-tc-native .ytp-related-overlay,',
         '.wblock-tc-native .ytp-inline-preview-ui,',
         '.wblock-tc-native .ytp-inline-preview-scrim,',
+        '.wblock-tc-native .ytp-caption-window-container,',
+        '.wblock-tc-native .caption-window,',
         // setQuality() drives YouTube's hidden menu for SABR reliability. Hide
         // its entire shell—not just menu items—so the panel cannot flash while
         // our quality picker changes the setting programmatically.
@@ -620,6 +622,14 @@
 
         '.wblock-tc-native video',
         '{ position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; object-fit: contain !important; object-position: center center !important; }',
+
+        // On iOS Safari, WebKit renders the PiP placard in the native AVPlayerLayer
+        // instead of a shadow-DOM .placard, leaving ::-webkit-media-text-track-container
+        // visible in the inline player box while TextTrackRepresentation snapshots it
+        // for PiP (#21). Shifting it offscreen with transform hides the inline copy
+        // while WebKit's PaintLayerFlag::AppliedTransform keeps PiP captions intact.
+        'video.wblock-tc-pip::-webkit-media-text-track-container',
+        '{ transform: translateY(-99999px) !important; }',
 
         // On a regular watch page, square and portrait videos can use more of a
         // narrow viewport by growing the reserved player frame toward their
@@ -2609,6 +2619,12 @@
         // iOS toolbar contains only a compact quality selector positioned above
         // Safari's native controls; playback remains owned by the video element.
         buildToolbar(player, video);
+        function syncPiPSubtitleClass() {
+            try { video.classList.toggle('wblock-tc-pip', isPiPActive(video)); } catch (e) {}
+        }
+        syncPiPSubtitleClass();
+        onActive(video, ['webkitpresentationmodechanged', 'enterpictureinpicture', 'leavepictureinpicture'], syncPiPSubtitleClass);
+        registerCleanup(function () { try { video.classList.remove('wblock-tc-pip'); } catch (e) {} });
         registerCleanup(mountAutoPiP(video, true));
         registerCleanup(setupBackgroundResume(video));
         registerCleanup(setupBackgroundRecovery(video, function () {
