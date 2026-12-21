@@ -192,9 +192,9 @@ try {
     await context.close();
   }
 
-  // 4. Search-engine client-side outbound bounce pages (e.g. Brave Search
-  // /go/v1#<token> WASM decryptor) must not install redirect guard, while
-  // normal SERP pages remain protected.
+  // 4. Client-side outbound bounce pages (e.g. Brave Search /go/v1#<token>,
+  // YouTube /redirect?html_redirect=1 app handoff) must not install redirect
+  // guard, while normal SERP and watch pages remain protected.
   {
     const context = await browser.newContext();
     await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: HTML }));
@@ -206,15 +206,57 @@ try {
       'https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbQ',
       'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com',
       'https://html.duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com',
+      'https://www.youtube.com/redirect?event=video_description&q=https%3A%2F%2Fstore.steampowered.com%2F&html_redirect=1',
+      'https://m.youtube.com/redirect?q=https%3A%2F%2Fstore.steampowered.com%2F&html_redirect=1',
+      'https://youtube.com/redirect?q=https%3A%2F%2Fstore.steampowered.com%2F',
     ]) {
       await page.goto(bounceUrl, { waitUntil: 'domcontentloaded' });
       const installed = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
       assert.equal(installed, false, `bounce page skipped: ${bounceUrl}`);
     }
-    await page.goto('https://search.brave.com/search?q=wikipedia', { waitUntil: 'domcontentloaded' });
-    const serpInstalled = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
-    assert.equal(serpInstalled, true, 'Brave SERP itself remains protected');
-    console.log('PASS: search-engine outbound bounce pages skip redirect guard');
+    for (const protectedUrl of [
+      'https://search.brave.com/search?q=wikipedia',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'https://m.youtube.com/watch?v=dQw4w9WgXcQ',
+    ]) {
+      await page.goto(protectedUrl, { waitUntil: 'domcontentloaded' });
+      const installed = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
+      assert.equal(installed, true, `normal page remains protected: ${protectedUrl}`);
+    }
+    console.log('PASS: outbound bounce pages (including YouTube /redirect) skip redirect guard');
+    await context.close();
+  }
+
+  // 5. Blocked-redirect banner compensates for zoomed-out non-viewport pages
+  // (e.g. 980px desktop layout on iOS Safari where visualViewport.scale < 1).
+  {
+    const context = await browser.newContext();
+    await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: HTML }));
+    await context.addInitScript(() => {
+      const vv = new EventTarget();
+      let scale = 0.4;
+      Object.defineProperty(vv, 'scale', { configurable: true, get: () => scale });
+      window.__setMockScale = next => {
+        scale = next;
+        vv.dispatchEvent(new Event('resize'));
+      };
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv });
+    });
+    await context.addInitScript({ content: navShim });
+    await context.addInitScript({ content: source });
+    const page = await context.newPage();
+    await page.goto('https://desktop-only.example/', { waitUntil: 'domcontentloaded' });
+    const scaled = await page.evaluate(() => {
+      window.__fireNav({ url: 'https://evil.example/ad' });
+      const host = document.querySelector('[data-wblock-redirect-guard]');
+      const zoomedLeft = host ? host.style.left : '';
+      window.__setMockScale(1);
+      const normalLeft = host ? host.style.left : '';
+      return { zoomedLeft, normalLeft };
+    });
+    assert.equal(scaled.zoomedLeft, '40px', 'banner margin scales inversely with visualViewport.scale (16 * 2.5)');
+    assert.equal(scaled.normalLeft, '16px', 'banner margin resets when visualViewport.scale returns to 1');
+    console.log('PASS: blocked-redirect banner scales up on zoomed-out viewports');
     await context.close();
   }
 } finally {
