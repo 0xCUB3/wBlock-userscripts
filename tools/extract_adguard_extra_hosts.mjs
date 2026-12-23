@@ -76,7 +76,7 @@ globalThis.__wblockExtracted = (() => {
   };
   const hosts = findHostKeys(typeof allHosts !== 'undefined' ? allHosts : null);
   const tinyShieldDomains =
-    typeof getTinyShieldDomains === 'function' ? [...getTinyShieldDomains()] : null;
+    typeof takeDomainsBlob === 'function' ? takeDomainsBlob().split('\\n') : null;
   return { hosts, tinyShieldDomains };
 })();
 `;

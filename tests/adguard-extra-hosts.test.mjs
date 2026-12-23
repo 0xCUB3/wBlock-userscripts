@@ -29,7 +29,7 @@ class HostsMap {
 }
 const allHosts = new HostsMap(${JSON.stringify(hosts.map(h => [h, 1]))});
 function shouldRunExtra() { throw new Error('must not execute shouldRunExtra'); }
-function getTinyShieldDomains() { return new Set(${JSON.stringify(tinyShieldDomains)}); }
+function takeDomainsBlob() { return ${JSON.stringify(tinyShieldDomains.join('\n'))}; }
 function enableTinyShieldForCurrentPage() { throw new Error('must not execute tinyShield'); }
 ${entry}
 `;
