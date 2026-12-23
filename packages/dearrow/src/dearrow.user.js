@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeArrow
 // @namespace    com.skula.wblock
-// @version      0.1.5
+// @version      0.1.6
 // @description  Replaces YouTube titles and thumbnails with community-submitted DeArrow alternatives.
 // @description:ar  يستبدل عناوين YouTube وصوره المصغرة ببدائل يقدمها مجتمع DeArrow.
 // @description:de  Ersetzt YouTube-Titel und Vorschaubilder durch Alternativen aus der DeArrow-Community.
@@ -56,6 +56,7 @@
     // yields a valid frame.
     var DEARROW_FALLBACK_DURATION = 300;
     var DEARROW_THUMBNAIL_API = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail';
+    var YOUTUBE_FRAME_BASE = 'https://i.ytimg.com/vi_webp/';
     var DEARROW_CARD_SELECTOR = [
         'ytd-rich-grid-media', 'ytd-video-renderer', 'ytd-compact-video-renderer',
         'ytd-grid-video-renderer', 'ytd-playlist-video-renderer', 'yt-lockup-view-model',
@@ -370,7 +371,18 @@
             });
         }).catch(function (error) {
             log('DeArrow thumbnail unavailable', error);
-            return null;
+            if (!loadDeArrowSettings().randomThumbnails) return null;
+            // A busy server answers 204. Use the frame YouTube makes from the middle of the video.
+            return fetch(YOUTUBE_FRAME_BASE + encodeURIComponent(videoId) + '/hq2.webp',
+                { referrerPolicy: 'no-referrer' }).then(function (response) {
+                if (response.status !== 200) throw new Error('YouTube frame HTTP ' + response.status);
+                return response.blob();
+            }).then(function (blob) {
+                return { url: url, objectUrl: URL.createObjectURL(blob) };
+            }).catch(function (fallbackError) {
+                log('YouTube frame unavailable', fallbackError);
+                return null;
+            });
         });
     }
 

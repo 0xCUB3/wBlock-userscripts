@@ -8,7 +8,7 @@ import {validateAdGuardExtraManifest} from './extract_adguard_extra_hosts.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const raw = 'https://raw.githubusercontent.com/0xCUB3/wBlock-userscripts/main';
 const specs = [
-  ['tube-cleaner', '0.1.99'], ['player-cleaner', '0.1.69'], ['dearrow', '0.1.5'], ['redirect-guard', '0.1.4'], ['dark-reader', '4.9.128-wblock.14']
+  ['tube-cleaner', '0.1.99'], ['player-cleaner', '0.1.69'], ['dearrow', '0.1.6'], ['redirect-guard', '0.1.4'], ['dark-reader', '4.9.128-wblock.14']
 ];
 const fail = message => { throw new Error(message); };
 const metadata = text => {

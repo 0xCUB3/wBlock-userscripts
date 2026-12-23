@@ -178,7 +178,7 @@ const __wblockDeArrowSettings = { enabled: true, replaceTitles: true, replaceThu
       };
       var randomFallback = { titles: [], thumbnails: [], videoDuration: 120, randomTime: 0.25 };
       var nullDurationFallback = { titles: [], thumbnails: [], videoDuration: null, randomTime: 0.5 };
-      var payload = value.indexOf('videoID=CARDVID1234') !== -1 ? card :
+      var payload = value.indexOf('videoID=CARDVID1234') !== -1 || value.indexOf('videoID=BUSYOFF0001') !== -1 ? card :
         value.indexOf('videoID=RANDOMVID01') !== -1 ? randomFallback :
         value.indexOf('videoID=NULLDURV012') !== -1 ? nullDurationFallback : { dQw4w9WgXcQ: watch };
       return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve(payload); } });
@@ -369,6 +369,9 @@ async function runScenario(name, { device, fixture, ua, hasTouch, viewport, scri
   await context.route('https://dearrow-thumb.ajay.app/**', route => {
     const url = new URL(route.request().url());
     thumbnailRequests.push(url.href);
+    if (/^BUSY/.test(url.searchParams.get('videoID'))) {
+      return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
     const requested = Number(url.searchParams.get('time'));
     const served = url.searchParams.get('videoID') === 'CARDVID1234' && requested === 12.5 ? 14 : requested;
     return route.fulfill({
@@ -380,6 +383,15 @@ async function runScenario(name, { device, fixture, ua, hasTouch, viewport, scri
         'X-Timestamp': String(served),
       },
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="#345"/></svg>',
+    });
+  });
+  await context.route('https://i.ytimg.com/vi_webp/BUSY*/hq2.webp', route => {
+    thumbnailRequests.push(route.request().url());
+    return route.fulfill({
+      status: route.request().url().includes('BUSYNOFRAME') ? 404 : 200,
+      contentType: 'image/svg+xml',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"/>',
     });
   });
   page_thumbnailRequests = thumbnailRequests;
@@ -1485,6 +1497,32 @@ async function qualityUISelectionCheck(page, scenario) {
     const requested = image?.getAttribute('data-wblock-dearrow-thumbnail') || '';
     return { pass: requested.includes('time=150'), detail: `requested=${requested}` };
   });
+  const addBusyCard = id => page.evaluate(id => {
+    const card = document.createElement('ytd-compact-video-renderer');
+    card.setAttribute('data-video-id', id);
+    card.setAttribute('data-channel-id', 'other-channel');
+    card.innerHTML = `<a id="thumbnail" href="/watch?v=${id}"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></a><a id="video-title" href="/watch?v=${id}">Original busy video</a>`;
+    document.getElementById('recommendations').prepend(card);
+    card.scrollIntoView({ block: 'center' });
+  }, id);
+  await addBusyCard('BUSYFRAME01');
+  await check(page, 'desktop', 'uses a YouTube frame when the DeArrow thumbnail server is busy', () => {
+    const src = document.querySelector('[data-video-id="BUSYFRAME01"] img')?.getAttribute('src') || '';
+    return { pass: src.startsWith('blob:'), detail: `src=${src}` };
+  });
+  await addBusyCard('BUSYNOFRAME');
+  await check(page, 'desktop', 'keeps the original thumbnail when no YouTube frame exists either', () => {
+    const image = document.querySelector('[data-video-id="BUSYNOFRAME"] img');
+    return { pass: !!image?._wblockDeArrowThumbnailFailed && image.getAttribute('src').startsWith('data:image/gif'), detail: `src=${image?.getAttribute('src')}` };
+  });
+  await page.evaluate(() => window.__wblockDeArrowDebug.setSetting('randomThumbnails', false));
+  await addBusyCard('BUSYOFF0001');
+  await page.waitForTimeout(500);
+  record('desktop', 'never requests a YouTube frame with Random Frame off',
+    page_thumbnailRequests.some(u => u.includes('dearrow-thumb') && u.includes('BUSYOFF0001')) &&
+    !page_thumbnailRequests.some(u => u.includes('i.ytimg.com') && u.includes('BUSYOFF0001')),
+    page_thumbnailRequests.filter(u => u.includes('BUSYOFF0001')).join(' '));
+  await page.evaluate(() => window.__wblockDeArrowDebug.setSetting('randomThumbnails', true));
   await page.evaluate(() => {
     document.querySelector('.wblock-tc-sponsor-button').click();
     const selfPromo = document.querySelector('[data-sponsor-category="selfpromo"]');
