@@ -932,7 +932,11 @@ async function iosAutoHideCheck(page, scenario) {
     const taps = [];
     const record = e => taps.push(e.detail.doubleTap);
     video.addEventListener('wblock-tc-video-tap', record);
-    const point = (x, id = 1) => ({ identifier: id, clientX: x, clientY: 100 });
+    const rect = video.getBoundingClientRect();
+    const surfaceY = rect.height > 80 ? rect.top + 40 : 100;
+    const stripX = rect.width > 0 ? rect.left + rect.width / 2 : 100;
+    const stripY = rect.height > 0 ? rect.bottom - 10 : 100;
+    const point = (x, id = 1, y = surfaceY) => ({ identifier: id, clientX: x, clientY: y });
     const fire = (type, touches, changedTouches = touches, target = video) => {
       const event = new Event(type, { bubbles: true, cancelable: true, composed: true });
       Object.defineProperties(event, { touches: { value: touches }, changedTouches: { value: changedTouches } });
@@ -944,9 +948,13 @@ async function iosAutoHideCheck(page, scenario) {
     const revealed = toolbar.style.opacity === '1';
     const second = single();
     const hidden = toolbar.style.opacity === '0';
+    // Scrubber drags and taps inside the native bottom control strip must not
+    // cancel touchend, or WebKit leaves the scrubber thumb captured (#22).
     fire('touchstart', [point(100)]);
     fire('touchmove', [point(130)]);
     const drag = fire('touchend', [], [point(130)]);
+    fire('touchstart', [point(stripX, 1, stripY)]);
+    const stripTap = fire('touchend', [], [point(stripX, 1, stripY)]);
     fire('touchstart', [point(100)]);
     fire('touchcancel', []);
     fire('touchend', [], [point(100)]);
@@ -955,9 +963,9 @@ async function iosAutoHideCheck(page, scenario) {
     const pointer = new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerType: 'touch' });
     video.dispatchEvent(pointer);
     video.removeEventListener('wblock-tc-video-tap', record);
-    return { pass: first && second && drag && revealed && hidden && !remainingFinger && !toolbarTouch &&
-      !pointer.defaultPrevented && taps.length === 2 && taps[0] === false && taps[1] === true,
-      detail: JSON.stringify({ first, second, drag, revealed, hidden, remainingFinger, toolbarTouch, taps }) };
+    return { pass: first && second && !drag && !stripTap && revealed && hidden && !remainingFinger && !toolbarTouch &&
+      !pointer.defaultPrevented && taps.length === 3 && taps[0] === false && taps[1] === true && taps[2] === false,
+      detail: JSON.stringify({ first, second, drag, stripTap, revealed, hidden, remainingFinger, toolbarTouch, taps }) };
   });
 
   // Pause shows the toolbar and keeps it visible.

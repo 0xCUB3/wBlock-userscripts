@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.99
+// @version      0.1.100
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -2955,6 +2955,14 @@
         } catch (e) { /* ignore */ }
     }
 
+    // Native controls do not expose their hit-test rectangles.
+    // Treat the bottom control strip as native chrome.
+    function isOverNativeControlStrip(video, x, y) {
+        var rect = video.getBoundingClientRect();
+        return x >= rect.left && x <= rect.right && y <= rect.bottom &&
+            y >= rect.bottom - Math.min(64, rect.height / 3);
+    }
+
     function setupNativeTouchControls(video) {
         if (!IS_IOS) return;
         var touch = null;
@@ -2977,10 +2985,6 @@
         function cancel() { touch = null; lastTap = null; }
         function end(event) {
             if (event.target !== video || event.touches.length) { cancel(); return; }
-            // iPadOS emits compatibility mouse exits after a tap, immediately
-            // fading WebKit's native controls. Cancel their generation, not the
-            // pointer stream used by native buttons and scrubbers.
-            event.preventDefault();
             var point = event.changedTouches[0];
             var now = Date.now();
             var tap = touch;
@@ -2990,10 +2994,20 @@
                 lastTap = null;
                 return;
             }
+            // WebKit releases scrubber thumb capture in touchend's default
+            // action (SliderThumbElement::stopDragging). Cancelling touchend on
+            // drags or taps in the native control strip leaves the thumb held
+            // so the next page tap (e.g. opening/closing comments) seeks (#22).
+            var inControlStrip = isOverNativeControlStrip(video, point.clientX, point.clientY);
+            if (!inControlStrip && event.cancelable) {
+                // iPadOS emits compatibility mouse exits after a tap on the
+                // video surface, immediately fading WebKit's native controls.
+                event.preventDefault();
+            }
             // Notify our toolbar without synthetic mouse events to WebKit.
-            var doubleTap = !!(lastTap && now - lastTap.time < 350 &&
+            var doubleTap = !inControlStrip && !!(lastTap && now - lastTap.time < 350 &&
                 Math.hypot(point.clientX - lastTap.x, point.clientY - lastTap.y) < 30);
-            lastTap = doubleTap ? null : { time: now, x: point.clientX, y: point.clientY };
+            lastTap = inControlStrip || doubleTap ? null : { time: now, x: point.clientX, y: point.clientY };
             video.dispatchEvent(new CustomEvent('wblock-tc-video-tap', {
                 detail: { doubleTap: doubleTap, clientX: point.clientX, clientY: point.clientY }
             }));
@@ -6352,12 +6366,8 @@
             return toolbarPointers.size > 0 || nativeControlHover || video.seeking ||
                 video.webkitCurrentPlaybackTargetIsWireless;
         }
-        // Native controls do not expose their hit-test rectangles.
-        // Treat the bottom control strip as native chrome.
         function overNativeControlStrip(x, y) {
-            var rect = video.getBoundingClientRect();
-            return x >= rect.left && x <= rect.right && y <= rect.bottom &&
-                y >= rect.bottom - Math.min(64, rect.height / 3);
+            return isOverNativeControlStrip(video, x, y);
         }
         function bindNativeToolbarInteractions(show, schedule) {
             function down(event) {
