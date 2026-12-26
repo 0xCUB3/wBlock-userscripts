@@ -209,6 +209,7 @@ try {
       'https://www.youtube.com/redirect?event=video_description&q=https%3A%2F%2Fstore.steampowered.com%2F&html_redirect=1',
       'https://m.youtube.com/redirect?q=https%3A%2F%2Fstore.steampowered.com%2F&html_redirect=1',
       'https://youtube.com/redirect?q=https%3A%2F%2Fstore.steampowered.com%2F',
+      'https://t.co/fvPnva7p4Y',
     ]) {
       await page.goto(bounceUrl, { waitUntil: 'domcontentloaded' });
       const installed = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
@@ -218,12 +219,14 @@ try {
       'https://search.brave.com/search?q=wikipedia',
       'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       'https://m.youtube.com/watch?v=dQw4w9WgXcQ',
+      'https://x.com/home',
+      'https://not-t.co/fvPnva7p4Y',
     ]) {
       await page.goto(protectedUrl, { waitUntil: 'domcontentloaded' });
       const installed = await page.evaluate(() => !!window.__wblockRedirectGuardInstalled);
       assert.equal(installed, true, `normal page remains protected: ${protectedUrl}`);
     }
-    console.log('PASS: outbound bounce pages (including YouTube /redirect) skip redirect guard');
+    console.log('PASS: outbound bounce pages (including YouTube /redirect and t.co) skip redirect guard');
     await context.close();
   }
 
