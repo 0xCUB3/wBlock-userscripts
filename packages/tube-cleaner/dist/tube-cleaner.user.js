@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tube Cleaner
 // @namespace    com.skula.wblock
-// @version      0.1.100
+// @version      0.1.101
 // @description  Gives YouTube Safari-native controls, chapters, subtitles, SponsorBlock, picture-in-picture, background playback, quality selection, and audio-only mode.
 // @description:de  Bietet YouTube native Safari-Steuerelemente, Kapitel, Untertitel, SponsorBlock, Bild-in-Bild, Hintergrundwiedergabe, Qualitätsauswahl und einen Nur-Audio-Modus.
 // @description:es  Añade a YouTube controles nativos de Safari, capítulos, subtítulos, SponsorBlock, imagen en imagen, reproducción en segundo plano, selección de calidad y modo de solo audio.
@@ -71,6 +71,7 @@
     var LOG_PREFIX = '[Tube Cleaner]';
     var STORAGE_AUDIO = 'wblock.tubeCleaner.audioOnly';
     var STORAGE_QUALITY = 'wblock.tubeCleaner.quality';
+    var STORAGE_AUDIO_TRACK = 'wblock.tubeCleaner.audioTrack';
     var STORAGE_TOOLBAR_HIDDEN = 'wblock.tubeCleaner.hideToolbar';
     var STORAGE_POSITION = 'wblock.tubeCleaner.position.';
     var STORAGE_PLAYBACK = 'wblock.tubeCleaner.playback';
@@ -650,14 +651,14 @@
 
         // Safari paints native <button> chrome light gray on hover. Keep the
         // quality ladder on the dark menu instead of the system control look.
-        '.wblock-tc-quality-menu,',
-        '.wblock-tc-quality-menu button',
+        '.wblock-tc-quality-menu, .wblock-tc-track-menu,',
+        '.wblock-tc-quality-menu button, .wblock-tc-track-menu button',
         '{ color-scheme: dark; -webkit-appearance: none; appearance: none; }',
-        '.wblock-tc-quality-menu button',
+        '.wblock-tc-quality-menu button, .wblock-tc-track-menu button',
         '{ background: transparent !important; }',
-        '.wblock-tc-quality-menu button:hover',
+        '.wblock-tc-quality-menu button:hover, .wblock-tc-track-menu button:hover',
         '{ background: rgba(255,255,255,0.15) !important; }',
-        '.wblock-tc-quality-menu button:focus',
+        '.wblock-tc-quality-menu button:focus, .wblock-tc-track-menu button:focus',
         '{ outline: none; }',
 
         // YouTube reuses #movie_player for its floating miniplayer. Keep its
@@ -1594,9 +1595,6 @@
         registerCleanup(function () { video._wblockPlaybackLocked = false; });
     }
 
-    // Prefer the original audio track when YouTube auto-dubs a multi-track
-    // upload. Applied at most once per video activation so a manual track
-    // choice is never overridden.
     function isOriginalAudioTrack(track) {
         if (!track || typeof track !== 'object') return false;
         if (track.isOriginal === true) return true;
@@ -1612,23 +1610,97 @@
         return false;
     }
 
-    function setupOriginalAudioTrack(player, video) {
-        if (!player || !video || IS_YOUTUBE_MUSIC) return;
+    // YouTube names each track and gives it an id such as "fr.3" (language,
+    // then track kind). The property holding them is minified, so fall back to
+    // its shape when the accessor is missing.
+    function audioTrackInfo(track) {
+        var info = null;
+        try { info = typeof track.getLanguageInfo === 'function' ? track.getLanguageInfo() : null; } catch (e) {}
+        for (var k in track) {
+            if (info) break;
+            var value = track[k];
+            if (value && typeof value.name === 'string' && value.name && typeof value.id === 'string') info = value;
+        }
+        return { id: (info && info.id) || '', name: (info && info.name) || '' };
+    }
+
+    function audioTracks(player) {
+        if (!player || IS_YOUTUBE_MUSIC || typeof player.getAvailableAudioTracks !== 'function' ||
+            typeof player.setAudioTrack !== 'function') return [];
+        try {
+            var tracks = player.getAvailableAudioTracks();
+            return Array.isArray(tracks) ? tracks : [];
+        } catch (e) { return []; }
+    }
+
+    function currentAudioTrack(player) {
+        try { return typeof player.getAudioTrack === 'function' ? player.getAudioTrack() : null; } catch (e) { return null; }
+    }
+
+    function isSameAudioTrack(a, b) {
+        return !!a && !!b && (a === b || (!!a.id && a.id === b.id));
+    }
+
+    // The saved value is the picked track's id. Empty means original audio.
+    function getPreferredAudioTrack() {
+        try {
+            if (typeof GM_getValue === 'function') {
+                var shared = GM_getValue(STORAGE_AUDIO_TRACK, null);
+                if (typeof shared === 'string') return shared;
+            }
+        } catch (e) { /* use local storage outside wBlock */ }
+        try { return localStorage.getItem(STORAGE_AUDIO_TRACK) || ''; } catch (e) { return ''; }
+    }
+
+    function setPreferredAudioTrack(id) {
+        storageSet(STORAGE_AUDIO_TRACK, id);
+        if (typeof GM_setValue === 'function') {
+            try { GM_setValue(STORAGE_AUDIO_TRACK, id); } catch (e) { /* ignore */ }
+        }
+    }
+
+    function audioTrackLanguage(id) { return id.split('.')[0].toLowerCase(); }
+
+    // Same track id, then same language, then same base language (pt-BR and
+    // pt). The original wins a tie so a dub or a described track never
+    // replaces audio already in the saved language.
+    function findPreferredAudioTrack(tracks, preferred) {
+        if (!preferred) return null;
+        var language = audioTrackLanguage(preferred);
+        var base = language.split('-')[0];
+        var tests = [
+            function (id) { return id === preferred; },
+            function (id) { return audioTrackLanguage(id) === language; },
+            function (id) { return audioTrackLanguage(id).split('-')[0] === base; }
+        ];
+        for (var i = 0; i < tests.length; i++) {
+            var matches = tracks.filter(function (track) { return tests[i](audioTrackInfo(track).id); });
+            if (matches.length) return matches.filter(isOriginalAudioTrack)[0] || matches[0];
+        }
+        return null;
+    }
+
+    // Use the saved audio language when the video has it, otherwise the
+    // original track rather than YouTube's automatic dub. Applied at most once
+    // per video activation so a manual choice is never overridden.
+    function setupAudioTrack(player, video) {
+        if (!player || !video) return;
         var applied = false;
         function trySelect() {
-            if (applied || video !== activeVideo || typeof player.getAvailableAudioTracks !== 'function' || typeof player.setAudioTrack !== 'function') return;
-            var tracks;
-            try { tracks = player.getAvailableAudioTracks(); } catch (e) { return; }
-            if (!Array.isArray(tracks) || tracks.length <= 1) return;
+            if (applied || video !== activeVideo) return;
+            var tracks = audioTracks(player);
+            if (tracks.length <= 1) return;
             applied = true;
-            var original = tracks.filter(isOriginalAudioTrack)[0];
-            if (!original) return;
+            var current = currentAudioTrack(player);
+            var target = findPreferredAudioTrack(tracks, getPreferredAudioTrack());
+            if (!target) {
+                target = tracks.filter(isOriginalAudioTrack)[0];
+                if (current && isOriginalAudioTrack(current)) return;
+            }
+            if (!target || isSameAudioTrack(current, target)) return;
             try {
-                var current = typeof player.getAudioTrack === 'function' ? player.getAudioTrack() : null;
-                if (!current || (current !== original && (!current.id || current.id !== original.id) && !isOriginalAudioTrack(current))) {
-                    player.setAudioTrack(original);
-                    log('selected original audio track');
-                }
+                player.setAudioTrack(target);
+                log('selected audio track', audioTrackInfo(target).name);
             } catch (e) {}
         }
         trySelect();
@@ -2609,7 +2681,7 @@
         onActive(video, 'playing', function () { if (!IS_IOS) stepSpuriousPlay('playing', false); });
 
         setupPlaybackPreferences(player, video);
-        setupOriginalAudioTrack(player, video);
+        setupAudioTrack(player, video);
         setupYouTubePlayerOverrides(player, video);
         setupMobilePageGuards();
         setupVideoAspectLayout(player, video);
@@ -5941,6 +6013,12 @@
         var qualityMenuAnchor = 'bottom:100%;right:0;margin-bottom:4px;';
         qualityMenu.style.cssText = 'position:absolute;' + qualityMenuAnchor + 'box-sizing:border-box;background:rgba(0,0,0,0.92);border-radius:5px;padding:' + menuPadding + ';min-width:' + menuMinWidth + ';max-height:60vh;overflow-y:auto;-webkit-overflow-scrolling:touch;display:none;z-index:70;font:' + menuFont + '/1.8 -apple-system,system-ui,sans-serif';
 
+        // Use real buttons rather than clickable divs. In iOS Safari, a
+        // video layer can make synthetic click targets unreliable, while
+        // buttons retain their touch activation semantics above the player.
+        var menuItemStyle = 'display:block;width:100%;border:0;background:transparent;font:inherit;line-height:inherit;text-align:left;padding:' +
+            (IS_IOS ? '10px 16px' : '4px 12px') + ';cursor:pointer;color:#fff;white-space:nowrap;-webkit-appearance:none;appearance:none;touch-action:manipulation';
+
         function buildQualityMenu() {
             // Clear safely — avoid innerHTML which triggers TrustedHTML CSP
             while (qualityMenu.firstChild) {
@@ -5949,17 +6027,10 @@
             var levels = qualityMenuLevels();
             var preferred = getPreferredQuality();
 
-            var itemPadding = IS_IOS ? '10px 16px' : '4px 12px';
-            // Use real buttons rather than clickable divs. In iOS Safari, a
-            // video layer can make synthetic click targets unreliable, while
-            // buttons retain their touch activation semantics above the player.
-            var itemStyle = 'display:block;width:100%;border:0;background:transparent;font:inherit;line-height:inherit;text-align:left;padding:' +
-                itemPadding + ';cursor:pointer;color:#fff;white-space:nowrap;-webkit-appearance:none;appearance:none;touch-action:manipulation';
-
             // Auto option
             var autoItem = document.createElement('button');
             autoItem.type = 'button';
-            autoItem.style.cssText = itemStyle;
+            autoItem.style.cssText = menuItemStyle;
             autoItem.textContent = 'Auto';
             if (preferred === 'auto') {
                 autoItem.style.color = '#4fc3f7';
@@ -5979,7 +6050,7 @@
                 (function (q) {
                     var item = document.createElement('button');
                     item.type = 'button';
-                    item.style.cssText = itemStyle;
+                    item.style.cssText = menuItemStyle;
                     item.textContent = QUALITY_LABELS[q] || q;
                     if (preferred === q) {
                         item.style.color = '#4fc3f7';
@@ -5999,6 +6070,7 @@
 
         qualityBtn.addEventListener('click', function (e) {
             e.stopPropagation();
+            trackMenu.style.display = 'none';
             if (sponsorMenu) {
                 sponsorMenu.style.display = 'none';
                 if (sponsorBtn) sponsorBtn.setAttribute('aria-expanded', 'false');
@@ -6020,17 +6092,79 @@
         function onDocumentClick() {
             if (internalClickDepth > 0) return;
             qualityMenu.style.display = 'none';
+            trackMenu.style.display = 'none';
         }
         document.addEventListener('click', onDocumentClick);
         registerCleanup(function () {
             document.removeEventListener('click', onDocumentClick);
             removeMobilePageOverlay(qualityMenu);
+            removeMobilePageOverlay(trackMenu);
         });
 
         var qualityWrap = document.createElement('div');
         qualityWrap.style.cssText = 'position:relative';
         qualityWrap.appendChild(qualityBtn);
         qualityWrap.appendChild(qualityMenu);
+
+        // Audio track picker, present only while the video has several tracks.
+        var trackBtn = document.createElement('button');
+        trackBtn.className = 'wblock-tc-track-button';
+        trackBtn.type = 'button';
+        trackBtn.style.cssText = btnStyle + ';max-width:' + (IS_IOS ? '130px' : '110px') +
+            ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        trackBtn.title = 'Audio track (click to change)';
+        var trackMenu = document.createElement('div');
+        trackMenu.className = 'wblock-tc-track-menu';
+        trackMenu.style.cssText = qualityMenu.style.cssText;
+        var trackWrap = document.createElement('div');
+        trackWrap.style.cssText = 'position:relative';
+        trackWrap.appendChild(trackBtn);
+        trackWrap.appendChild(trackMenu);
+        function updateTrackBtn() {
+            var visible = audioTracks(player).length > 1;
+            trackWrap.style.display = visible ? '' : 'none';
+            if (!visible) { trackMenu.style.display = 'none'; return; }
+            var current = currentAudioTrack(player);
+            trackBtn.textContent = (current && audioTrackInfo(current).name) || 'Audio track';
+        }
+        function buildTrackMenu() {
+            while (trackMenu.firstChild) trackMenu.removeChild(trackMenu.firstChild);
+            var current = currentAudioTrack(player);
+            audioTracks(player).forEach(function (track, index) {
+                var info = audioTrackInfo(track);
+                var selected = isSameAudioTrack(current, track);
+                var item = document.createElement('button');
+                item.type = 'button';
+                item.style.cssText = menuItemStyle;
+                item.textContent = info.name || 'Track ' + (index + 1);
+                item.setAttribute('aria-pressed', selected ? 'true' : 'false');
+                if (selected) item.style.color = '#4fc3f7';
+                item.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    trackMenu.style.display = 'none';
+                    // Going back to the original restores the default, unless
+                    // the original is already in the saved language.
+                    if (!isOriginalAudioTrack(track)) setPreferredAudioTrack(info.id);
+                    else if (!findPreferredAudioTrack([track], getPreferredAudioTrack())) setPreferredAudioTrack('');
+                    try { player.setAudioTrack(track); } catch (err) { log('setAudioTrack failed', err); }
+                    updateTrackBtn();
+                });
+                trackMenu.appendChild(item);
+            });
+        }
+        updateTrackBtn();
+        trackBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            qualityMenu.style.display = 'none';
+            hideSponsorMenu();
+            if (trackMenu.style.display !== 'none') { trackMenu.style.display = 'none'; return; }
+            buildTrackMenu();
+            if (IS_IOS) showMobilePageOverlay(trackMenu, trackBtn, 520, 4);
+            else placeDesktopAnchoredMenu(trackMenu, { maxHeight: 0.6, gap: '4px' });
+            trackMenu.style.display = 'block';
+        });
+
         // Live streams get a LIVE pill that jumps back to the live head (#1009).
         var liveBtn = document.createElement('button');
         liveBtn.className = 'wblock-tc-live-button';
@@ -6061,12 +6195,12 @@
             ['seeked', 'play', 'pause'].forEach(function (type) { video.removeEventListener(type, updateLiveBtn); });
         });
         playbackRow.appendChild(liveBtn);
-        if (toolbarEnabled) playbackRow.appendChild(qualityWrap);
+        if (toolbarEnabled) { playbackRow.appendChild(trackWrap); playbackRow.appendChild(qualityWrap); }
 
         // Update the quality and live labels periodically. Store the timer on
         // the toolbar so it can be cleared when the toolbar is rebuilt (avoids
         // a leak across video-element re-creation).
-        toolbar._wblockQualityTimer = setInterval(function () { updateQualityBtn(); updateLiveBtn(); if (!IS_IOS) updateTheaterBtn(); }, 2000);
+        toolbar._wblockQualityTimer = setInterval(function () { updateQualityBtn(); updateTrackBtn(); updateLiveBtn(); if (!IS_IOS) updateTheaterBtn(); }, 2000);
         registerCleanup(function () {
             if (toolbar._wblockQualityTimer) {
                 clearInterval(toolbar._wblockQualityTimer);
@@ -6311,6 +6445,7 @@
         sponsorBtn.addEventListener('click', function (e) {
             e.stopPropagation();
             qualityMenu.style.display = 'none';
+            trackMenu.style.display = 'none';
             if (sponsorMenu.style.display === 'none') {
                 buildSponsorMenu();
                 if (IS_IOS) {
@@ -6348,7 +6483,7 @@
         var toolbarUserHidden = isToolbarHidden();
         var toolbarRevealOverride = false;
         function anyToolbarPanelOpen() {
-            var panels = [qualityMenu, sponsorMenu];
+            var panels = [qualityMenu, trackMenu, sponsorMenu];
             return panels.some(function (p) {
                 return p && p.style.display !== 'none' && p.style.display !== '';
             });
@@ -6431,7 +6566,7 @@
             function hideToolbar(force) {
                 // Never hide while a settings panel is open — the controls
                 // that opened it must remain reachable to close it again.
-                var panels = [qualityMenu, sponsorMenu];
+                var panels = [qualityMenu, trackMenu, sponsorMenu];
                 var anyOpen = panels.some(function (p) {
                     return p && p.style.display !== 'none' && p.style.display !== '';
                 });
@@ -6563,7 +6698,7 @@
             }
 
             function desktopPanelOpen() {
-                var panels = [qualityMenu, sponsorMenu];
+                var panels = [qualityMenu, trackMenu, sponsorMenu];
                 return panels.some(function (p) {
                     return p && p.style.display !== 'none' && p.style.display !== '';
                 });
